@@ -51,18 +51,21 @@ async function handleSubmit(): Promise<void> {
 
         <div class="login-brand-core">
           <h1 class="login-brand-wordmark">数据标注与分类工具<span class="login-brand-period">.</span></h1>
-          <p class="login-brand-tagline">Annotation, <em>edited</em>.</p>
+          <p class="login-brand-tagline">Annotation, <em>end to end</em>.</p>
 
           <div class="login-brand-sample">
             <div class="login-brand-sample-head">
-              <span>Sample · 001</span>
-              <span>ZH → Entity</span>
+              <span>Workbench · 06 modules</span>
+              <span>One studio</span>
             </div>
             <p class="login-brand-sample-text">
-              在 <span class="login-hl">一段安静的文本</span> 里，圈出
-              <span class="login-hl login-hl--amber">关键的人物</span> 与语气，<br />
-              让每一次标注都更接近
-              <span class="login-hl login-hl--line">真实的语言</span>。
+              <span class="login-hl">文本</span> ·
+              <span class="login-hl">图像</span> ·
+              <span class="login-hl">问答</span> ·
+              <span class="login-hl">国标分类</span><br />
+              <span class="login-hl login-hl--amber">混合标注</span> 与
+              <span class="login-hl login-hl--line">模型标注</span>，
+              都在同一个工作台完成。
             </p>
           </div>
         </div>
@@ -89,7 +92,7 @@ async function handleSubmit(): Promise<void> {
         <div class="login-form-wrapper">
           <p class="login-eyebrow">Welcome back</p>
           <h2 class="login-form-title">欢迎登录</h2>
-          <p class="login-form-desc">继续你的文本、图像与问答标注工作。</p>
+          <p class="login-form-desc">继续你的标注、分类与模型评估工作。</p>
 
           <p class="login-notice">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
