@@ -1,5 +1,7 @@
 import DOMPurify from 'dompurify'
+import katex from 'katex'
 import MarkdownIt from 'markdown-it'
+import 'katex/dist/katex.min.css'
 import { apiUrl } from '../api/client'
 
 /**
@@ -25,6 +27,165 @@ const markdown = new MarkdownIt({
   breaks: false,
   typographer: false,
 })
+
+/* ============================================================
+   LaTeX 数学公式
+   ============================================================ */
+
+interface MathItem {
+  token: string
+  /** 原始 Markdown 片段（含 $ 分隔符），公式语法不合法时原样展示。 */
+  raw: string
+  /**
+   * 与旧版 Markdown 纯文本渲染一致的公式文本（含 $ 分隔符）。
+   * 用于 canonical text，保证历史标注偏移不因公式渲染而漂移。
+   */
+  canonical: string
+  /** 交给 KaTeX 的公式主体。 */
+  tex: string
+  display: boolean
+}
+
+/** 用未启用公式渲染的 Markdown 流程还原公式段落的纯文本。 */
+function canonicalMathText(raw: string): string {
+  const container = document.createElement('div')
+  // 这里只取纯文本，但仍先清洗：公式原文可能来自 OCR/用户输入，不能直接
+  // 把其中的 HTML 插入活动 DOM。
+  container.innerHTML = DOMPurify.sanitize(
+    markdown.renderInline(raw),
+    SANITIZE_CONFIG,
+  )
+  return container.textContent ?? raw
+}
+
+/**
+ * 把 `$...$` / `$$...$$` 替换成占位符，等 Markdown 渲染、消毒完成后再插入
+ * KaTeX DOM。
+ *
+ * 不在 Markdown 解析阶段直接输出 KaTeX HTML，是因为 DOMPurify 目前禁用了
+ * style 属性，KaTeX 的排版会被清洗掉；改为在清洗后插入可信的 KaTeX 节点。
+ *
+ * canonical text 依赖原始 `$...$`：公式旁会保留一份 display:none 的原文，
+ * 渲染出的 KaTeX 文本则被 buildTextMap 跳过。这样公式能正常显示，已有的
+ * 标注偏移也不会因为公式渲染而漂移。
+ */
+function prepareMath(source: string): { source: string; items: MathItem[] } {
+  const items: MathItem[] = []
+  const addItem = (raw: string, tex: string, display: boolean): string => {
+    const token = `@@LFMATH${items.length}@@`
+    items.push({ token, raw, canonical: canonicalMathText(raw), tex, display })
+    return token
+  }
+
+  const replaceInText = (text: string): string => {
+    // 先处理块级公式，再处理行内公式，避免 $$ 被行内规则拆开。
+    let next = text.replace(/\$\$([\s\S]+?)\$\$/g, (raw, tex: string) =>
+      addItem(raw, tex, true),
+    )
+    next = next.replace(
+      /(?<!\\)\$(?!\$)([^$\n]+?)(?<!\\)\$/g,
+      (raw, tex: string) => addItem(raw, tex, false),
+    )
+    return next
+  }
+
+  const replaceSegment = (segment: string): string =>
+    segment
+      .split(/(`+[^`\n]*`+)/g)
+      .map((part, index) => (index % 2 === 1 ? part : replaceInText(part)))
+      .join('')
+
+  const lines = source.split(/(\r?\n)/)
+  let inFence = false
+  let buffer = ''
+  let output = ''
+
+  for (const line of lines) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      output += replaceSegment(buffer)
+      buffer = ''
+      inFence = !inFence
+      output += line
+      continue
+    }
+    if (inFence) output += line
+    else buffer += line
+  }
+  output += replaceSegment(buffer)
+
+  return { source: output, items }
+}
+
+/**
+ * 把占位符换成「隐藏原文 + KaTeX 渲染」。
+ * 公式非法时退回原始文本，保证内容不丢失。
+ */
+function renderMathPlaceholders(
+  root: DocumentFragment,
+  items: MathItem[],
+): void {
+  if (items.length === 0) return
+  const byToken = new Map(items.map((item) => [item.token, item]))
+  const tokenPattern = /@@LFMATH(\d+)@@/g
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const textNodes: Text[] = []
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node.data.includes('@@LFMATH')) textNodes.push(node)
+  }
+
+  for (const node of textNodes) {
+    const text = node.data
+    tokenPattern.lastIndex = 0
+    if (!tokenPattern.test(text)) continue
+
+    const fragment = document.createDocumentFragment()
+    let cursor = 0
+    tokenPattern.lastIndex = 0
+    let match: RegExpExecArray | null
+    while ((match = tokenPattern.exec(text))) {
+      if (match.index > cursor) {
+        fragment.appendChild(document.createTextNode(text.slice(cursor, match.index)))
+      }
+      const item = byToken.get(match[0])
+      if (item) fragment.appendChild(buildMathNode(item))
+      else fragment.appendChild(document.createTextNode(match[0]))
+      cursor = match.index + match[0].length
+    }
+    if (cursor < text.length) {
+      fragment.appendChild(document.createTextNode(text.slice(cursor)))
+    }
+    node.parentNode?.replaceChild(fragment, node)
+  }
+}
+
+function buildMathNode(item: MathItem): Node {
+  const wrapper = document.createElement('span')
+  wrapper.className = item.display ? 'md-math md-math--block' : 'md-math'
+
+  // 隐藏原文只服务 canonical text / 偏移映射，不参与可见排版。
+  const source = document.createElement('span')
+  source.className = 'md-math-src'
+  source.textContent = item.canonical
+  wrapper.appendChild(source)
+
+  const rendered = document.createElement('span')
+  rendered.className = 'md-math-render'
+  try {
+    katex.render(item.tex, rendered, {
+      displayMode: item.display,
+      throwOnError: true,
+      strict: 'ignore',
+      trust: false,
+      output: 'html',
+    })
+    wrapper.appendChild(rendered)
+  } catch {
+    // 公式语法不合法时保留原始 $...$，至少不会显示占位符或空白。
+    return document.createTextNode(item.raw)
+  }
+  return wrapper
+}
 
 /** 图片渲染规则：在 Markdown 语法层就改写成后端资源地址，避免浏览器请求原始相对路径。 */
 markdown.renderer.rules.image = (tokens, index, options, env, self) => {
@@ -63,7 +224,8 @@ const SANITIZE_CONFIG = {
  * 返回的 HTML 已清洗、图片地址已改写、表格已增加横向滚动容器。
  */
 export function renderMarkdown(source: string, options: { fileId: string }): string {
-  const rawHtml = markdown.render(source ?? '', { fileId: options.fileId })
+  const prepared = prepareMath(source ?? '')
+  const rawHtml = markdown.render(prepared.source, { fileId: options.fileId })
   const sanitized = DOMPurify.sanitize(rawHtml, SANITIZE_CONFIG)
   const template = document.createElement('template')
   template.innerHTML = sanitized
@@ -71,6 +233,7 @@ export function renderMarkdown(source: string, options: { fileId: string }): str
   rewriteImages(template.content, options.fileId)
   hardenLinks(template.content)
   wrapTables(template.content)
+  renderMathPlaceholders(template.content, prepared.items)
 
   return template.innerHTML
 }
@@ -265,6 +428,8 @@ class CanonicalBuilder {
     if (node.nodeType !== Node.ELEMENT_NODE) return
 
     const element = node as HTMLElement
+    // 公式的可见文本由 KaTeX 渲染；canonical text 只认旁边的隐藏原文。
+    if (element.classList.contains('md-math-render')) return
     if (SKIP_TAGS.has(element.tagName)) return
 
     if (element.tagName === 'TABLE') {
