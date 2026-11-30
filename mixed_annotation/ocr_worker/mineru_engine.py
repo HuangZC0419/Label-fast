@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Optional
 
 import config
+from ocr_text_fix import normalize_ocr_text
 
 logger = logging.getLogger(__name__)
 
@@ -933,13 +934,16 @@ def _finalize_outputs(
     shutil.rmtree(output_dir, ignore_errors=True)
     images_dir = output_dir / "images"
     images_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "result.md").write_text(markdown, encoding="utf-8")
 
     image_count = _copy_images(images_source, images_dir)
     if image_count == 0:
         logger.info("MinerU 输出不包含图片，images/ 目录保持为空")
 
+    # 先按原始 Markdown 计算页码偏移，再做等长的数字/符号修正：
+    # 修正只替换单个字符，长度不变，因此 pages.json 的偏移仍然有效。
     pages_payload = build_pages_from_content_list(markdown, content_list, middle)
+    markdown = normalize_ocr_text(markdown)
+    (output_dir / "result.md").write_text(markdown, encoding="utf-8")
 
     # 懒导入，避免 mineru_engine -> convert -> engine 的模块级循环依赖，
     # 同时让本模块在测试中保持轻量。

@@ -52,7 +52,7 @@ const DPI_CHOICES: DpiChoice[] = [
   {
     value: 400,
     title: '极高',
-    hint: '字号很小或扫描质量差时使用；最慢，也更占内存。',
+    hint: '字号很小、尺寸标注密集或扫描质量差时使用；最慢，也更占内存。',
   },
 ]
 
@@ -73,7 +73,7 @@ const PARSE_CHOICES: ParseChoice[] = [
   {
     value: 'ocr',
     title: '强制 OCR',
-    hint: '每页转成图片再识别，最稳但慢 1–2 倍；适合乱码、错字多、文字层不可靠的 PDF。',
+    hint: '每页转成图片再识别，最稳但慢 1–2 倍；数值/尺寸识别差、文字层不可靠时优先选它。',
   },
   {
     value: 'txt',
