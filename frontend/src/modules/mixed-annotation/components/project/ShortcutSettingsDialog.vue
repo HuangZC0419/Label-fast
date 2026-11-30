@@ -68,7 +68,7 @@ const original = computed<Record<string, string>>(() => {
   const result: Record<string, string> = {}
   for (const label of props.labels) {
     const combo = normalizeShortcut(props.shortcuts?.[label])
-    // 保留键（如固定给「图片／表格标注」的 F3）不再作为标签快捷键展示。
+    // 保留键（如固定给「公式标注」的 F2、「图片／表格标注」的 F3）不再作为标签快捷键展示。
     if (combo && !isReservedShortcut(combo)) result[label] = combo
   }
   return result
@@ -180,6 +180,18 @@ function clearRecordError(label: string): void {
   recordErrors.value = next
 }
 
+/**
+ * 保留键的就地提示文案。
+ *
+ * F2 / F3 是右侧预览面板的固定入口（公式标注 / 图片·表格标注），
+ * 单独说明占用者，比笼统说「系统保留键」更容易理解为什么不能用。
+ */
+function reservedShortcutMessage(combo: string): string {
+  if (combo === 'F2') return '「F2」已固定为「公式标注」的快捷键，已被占用，请换一个组合'
+  if (combo === 'F3') return '「F3」已固定为右侧「图片／表格标注」的快捷键，已被占用，请换一个组合'
+  return `「${formatShortcut(combo)}」是系统保留快捷键（撤销/保存/删除/关系等），请换一个组合`
+}
+
 function startRecording(label: string): void {
   if (props.busy) return
   recordingLabel.value = label
@@ -215,12 +227,7 @@ function handleRecordingKey(event: KeyboardEvent): void {
   if (!combo) return
 
   if (isReservedShortcut(combo)) {
-    setRecordError(
-      label,
-      normalizeShortcut(combo) === 'F3'
-        ? '「F3」已固定为右侧「图片／表格标注」的快捷键，已被占用，请换一个组合'
-        : `「${formatShortcut(combo)}」是系统保留快捷键（撤销/保存/删除/关系等），请换一个组合`,
-    )
+    setRecordError(label, reservedShortcutMessage(normalizeShortcut(combo)))
     return
   }
 
@@ -388,7 +395,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
         <p class="ssd-tip">
           点击「录制」后直接按下目标组合（如 <kbd>q</kbd> 或 <kbd>Ctrl</kbd> + <kbd>K</kbd>），按
           <kbd>Esc</kbd> 取消录制。选中正文后按该组合即可应用标签。
-          注意 <kbd>F3</kbd> 已被右侧「图片／表格标注」占用，不能设置为标签快捷键。
+          注意 <kbd>F2</kbd> 已固定为「公式标注」、<kbd>F3</kbd> 已固定为右侧「图片／表格标注」，
+          都不能设置为标签快捷键。
         </p>
 
         <div v-if="labels.length > 0" class="ssd-list">

@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type {
   AnnotationRecord,
   BlockInfo,
+  CaptureKind,
   FigureAnnotation,
   FigureCreatePayload,
   FigureDraftPayload,
@@ -22,6 +23,7 @@ import {
 } from '../../api/client'
 import { normalizeBlocks } from '../../utils/blocks'
 import { looksLikeGarbledMarkdown } from '../../utils/textQuality'
+import { figureKindLabel } from '../../utils/figureKind'
 import { mapScrollTop, type ScrollInfo } from '../../utils/scrollSync'
 import FigureDialog from './FigureDialog.vue'
 import MarkdownAnnotator from './MarkdownAnnotator.vue'
@@ -58,10 +60,14 @@ interface AnnotatorApi {
 interface PdfPreviewApi {
   /** bbox 为目标页坐标，page 为 1 基页码；图片模式固定传 1。 */
   captureRegion: (bbox: number[], page: number) => Promise<Blob>
-  /** 进入截图模式；资源未就绪时会排队，等预览加载完成后自动进入。 */
-  startCapture: () => void
+  /** 进入截图模式（默认图片／表格）；资源未就绪时会排队，等预览加载完成后自动进入。 */
+  startCapture: (kind?: CaptureKind) => void
+  /** 进入公式截图模式；资源未就绪时同样排队。 */
+  startFormulaCapture: () => void
   /** 进入/退出图片、表格标注模式，供 F3 快捷键调用。 */
   toggleCaptureMode: () => void
+  /** 进入/退出公式标注模式，供 F2 快捷键与顶栏按钮调用。 */
+  toggleFormulaCapture: () => void
   getScrollInfo: () => ScrollInfo | null
   scrollToPosition: (top: number) => void
   setScrollRatio: (ratio: number) => void
@@ -1245,14 +1251,82 @@ async function refreshFiguresFromServer(): Promise<void> {
   }
 }
 
+/** 公式标题的解析规则：`公式12` 这种「公式 + 数字」形式才参与编号推导。 */
+const FORMULA_CAPTION_PATTERN = /^公式\s*(\d+)$/
+
+/**
+ * 推导下一条公式记录的标题编号。
+ *
+ * 规则（与后端编号策略无关，纯前端展示约定）：
+ * - 扫描当前文件已有的公式记录，取标题里最大的「公式N」+1；
+ * - 一条都解析不出编号时，退回「已有公式数量 + 1」；
+ * - 删除中间编号不回收，新加继续递增（因为始终基于当前最大值）。
+ */
+function nextFormulaCaption(): string {
+  const formulas = figures.value.filter((item) => item.kind === 'formula')
+  let max = 0
+  for (const item of formulas) {
+    const matched = FORMULA_CAPTION_PATTERN.exec(String(item.caption ?? '').trim())
+    if (!matched) continue
+    const number = Number(matched[1])
+    if (Number.isFinite(number) && number > max) max = number
+  }
+  return `公式${max > 0 ? max + 1 : formulas.length + 1}`
+}
+
 function handleRegionSelected(selection: FigureRegionSelection): void {
   if (!props.file || props.file.status !== 'completed' || figureSubmitting.value) return
   figureError.value = ''
+  // 公式模式不弹窗：截图 + 落库一步到位，标题走自动编号。
+  if (selection.kind === 'formula') {
+    void createFormulaFromSelection(selection)
+    return
+  }
   figureDialog.value = {
     mode: 'create',
     page: selection.page,
     bbox: [...selection.bbox],
     previewUrl: selection.previewUrl,
+  }
+}
+
+/**
+ * 公式标注的快捷创建：拖框松手后直接截图 + 创建记录。
+ *
+ * 与图表弹窗流程的区别：
+ * - 不打开 FigureDialog（公式不需要标题/备注输入）；
+ * - caption 自动为「公式N」，note 为空字符串；
+ * - 复用 figureSubmitting 防重复提交，失败走 actionError 全局提示。
+ */
+async function createFormulaFromSelection(selection: FigureRegionSelection): Promise<void> {
+  const file = props.file
+  if (!file || figureSubmitting.value) return
+
+  figureSubmitting.value = true
+  figureError.value = ''
+  actionError.value = ''
+
+  const caption = nextFormulaCaption()
+  try {
+    const preview = pdfPreviewRef.value
+    if (!preview) throw new Error('预览面板已关闭，无法生成截图，请重新打开 PDF 预览后再试。')
+    const blob = await preview.captureRegion(selection.bbox, selection.page)
+    const meta: FigureCreatePayload = {
+      kind: 'formula',
+      caption,
+      note: '',
+      page: selection.page,
+      bbox: [...selection.bbox],
+    }
+    const created = await createFigure(file.id, blob, meta)
+    setFigures([...figures.value, created])
+    await refreshFiguresFromServer()
+    showSavedNotice(`已添加${caption}`)
+    emit('saved')
+  } catch (error) {
+    actionError.value = `创建公式失败：${formatError(error)}`
+  } finally {
+    figureSubmitting.value = false
   }
 }
 
@@ -1315,7 +1389,7 @@ async function handleFigureDelete(): Promise<void> {
   if (!dialog || dialog.mode !== 'edit' || !file || figureSubmitting.value) return
 
   const figureId = dialog.figure.id
-  const fallback = dialog.figure.kind === 'table' ? '表' : '图'
+  const fallback = figureKindLabel(dialog.figure.kind)
   const title = String(dialog.figure.caption ?? '').trim() || fallback
   if (!window.confirm(`确定删除「${title}」吗？截图资产会一并删除，且不可恢复。`)) {
     return
@@ -1381,6 +1455,11 @@ function refreshStatus(): void {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent): void {
+  // F2：公式标注；F3：图片／表格标注。两者都是固定入口，互不影响。
+  if (event.key === 'F2' && !event.repeat) {
+    handleFormulaShortcut(event)
+    return
+  }
   if (event.key === 'F3' && !event.repeat) {
     handleCaptureShortcut(event)
     return
@@ -1424,19 +1503,17 @@ function hasVisibleModal(): boolean {
 }
 
 /**
- * F3：图片／表格标注的固定快捷键，和右侧预览面板里的按钮是同一个动作。
+ * F2 / F3 共用的截图入口逻辑。
  *
- * - 预览面板关着时先打开它，再排队进入截图模式（资源未就绪会在加载完成后自动进入）；
- * - 已经在截图模式时按 F3 退出；
+ * - 预览面板关着时先打开它，再排队进入对应截图模式（资源未就绪会在加载完成后自动进入）；
+ * - 已经在该模式的截图状态时按同一个键退出；
  * - 输入框内、图表弹窗/编辑确认弹窗打开时不抢按键。
- *
- * 不用 F1：浏览器会先用 F1 打开帮助页，页面层拦不住。
  */
-function handleCaptureShortcut(event: KeyboardEvent): void {
+function dispatchCaptureShortcut(event: KeyboardEvent, kind: CaptureKind): void {
   if (event.defaultPrevented) return
   if (!props.file || props.file.status !== 'completed' || !documentReady.value) return
 
-  // 文档已就绪时一律吞掉 F3，避免浏览器打开页面查找；
+  // 文档已就绪时一律吞掉固定功能键，避免浏览器执行默认行为；
   // 输入框、弹窗、编辑模式下只是不执行截图动作。
   event.preventDefault()
   if (isEditableShortcutTarget(event.target)) return
@@ -1447,12 +1524,32 @@ function handleCaptureShortcut(event: KeyboardEvent): void {
     pdfOpen.value = true
     void nextTick().then(() => {
       if (!pdfOpen.value) return
-      // 预览刚挂载，资源可能仍在加载；startCapture 会把请求排队到 canCapture 之后。
-      pdfPreviewRef.value?.startCapture()
+      // 预览刚挂载，资源可能仍在加载；start* 会把请求排队到 canCapture 之后。
+      if (kind === 'formula') pdfPreviewRef.value?.startFormulaCapture()
+      else pdfPreviewRef.value?.startCapture()
     })
     return
   }
-  pdfPreviewRef.value?.toggleCaptureMode()
+  if (kind === 'formula') pdfPreviewRef.value?.toggleFormulaCapture()
+  else pdfPreviewRef.value?.toggleCaptureMode()
+}
+
+/**
+ * F3：图片／表格标注的固定快捷键，和右侧预览面板里的按钮是同一个动作。
+ *
+ * 不用 F1：浏览器会先用 F1 打开帮助页，页面层拦不住。
+ */
+function handleCaptureShortcut(event: KeyboardEvent): void {
+  dispatchCaptureShortcut(event, 'figure')
+}
+
+/**
+ * F2：公式标注的固定快捷键。
+ *
+ * 与 F3 完全同构，只是进入/退出的模式不同（公式模式松手后直接落库）。
+ */
+function handleFormulaShortcut(event: KeyboardEvent): void {
+  dispatchCaptureShortcut(event, 'formula')
 }
 
 /** 页面隐藏/关闭前尽力落盘；刷新时若仍有未保存内容则提示用户。 */
@@ -1779,6 +1876,7 @@ defineExpose({
           ref="pdfPreviewRef"
           :file="file"
           :figures="figures"
+          :capture-busy="figureSubmitting"
           @close="pdfOpen = false"
           @region-selected="handleRegionSelected"
           @figure-selected="handleFigureSelected"

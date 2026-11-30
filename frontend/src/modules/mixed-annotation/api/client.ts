@@ -259,7 +259,11 @@ export async function createFigure(
     bbox: meta.bbox,
   }
   const form = new FormData()
-  form.append('file', blob, payload.kind === 'table' ? 'table.png' : 'figure.png')
+  // 上传文件名只是给服务端的提示，真正的资产名由后端按 kind 前缀生成；
+  // 这里按类型给出可读名字，便于排查 multipart 日志。
+  const fileName =
+    payload.kind === 'table' ? 'table.png' : payload.kind === 'formula' ? 'formula.png' : 'figure.png'
+  form.append('file', blob, fileName)
   form.append('meta', JSON.stringify(payload))
   return apiFetch<FigureAnnotation>(`/api/files/${encodeURIComponent(fileId)}/figures`, {
     method: 'POST',

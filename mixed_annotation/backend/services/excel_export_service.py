@@ -175,7 +175,7 @@ def _file_entries(
                 **common,
                 "type": "图表",
                 "content": figure_name(figure),
-                "label": "表" if kind == "table" else "图",
+                "label": "表" if kind == "table" else ("式" if kind == "formula" else "图"),
                 "figure_path": _figure_abs_path(meta, figure),
             }
         )

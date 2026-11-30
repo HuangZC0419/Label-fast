@@ -239,6 +239,25 @@ class FigureStorageTests(unittest.TestCase):
     def _annotation_file(self, meta: dict):
         return storage.file_dir(meta) / "annotations.json"
 
+    def test_formula_figure_prefix_and_caption(self) -> None:
+        meta = self._new_file()
+        figure = storage.add_figure(
+            meta["id"],
+            _figure(kind="formula", caption="公式1", bbox=[3, 4, 40, 20]),
+            PNG,
+        )
+        self.assertEqual(figure["id"], "fml_0001")
+        self.assertEqual(figure["kind"], "formula")
+        self.assertEqual(figure["assetPath"], "assets/figures/公式1.png")
+        self.assertTrue(storage.resolve_figure_asset(meta["id"], "公式1.png").is_file())
+
+        second = storage.add_figure(
+            meta["id"],
+            _figure(kind="formula", caption="公式2", bbox=[3, 30, 40, 46]),
+            PNG,
+        )
+        self.assertEqual(second["id"], "fml_0002")
+
     def test_crud_and_annotation_preservation(self) -> None:
         meta = self._new_file()
         file_id = meta["id"]

@@ -93,14 +93,30 @@ export interface ParagraphAnnotation {
 }
 
 /**
+ * 截图记录的类型：图 / 表 / 公式。
+ *
+ * 三者共用同一套「截图资产 + 位置」结构，区别只在语义与展示：
+ * 公式不带用户标题，标题恒为自动编号「公式N」。
+ */
+export type FigureKind = 'figure' | 'table' | 'formula'
+
+/**
+ * 拖框截图模式：图片／表格模式与公式模式互斥。
+ *
+ * 公式模式松手后直接落库（自动编号），不经过标题/备注弹窗，
+ * 因此它是独立的模式取值，而不是 FigureKind 的子集别名。
+ */
+export type CaptureKind = 'figure' | 'formula'
+
+/**
  * PDF 拖框截图记录（图表由独立接口维护，不随标注保存覆盖）。
  *
- * 图表只表达“这是图还是表 + 标题/备注 + 位置”，不再携带编号、
- * 标签或归属段落；叠加层展示的“图/表”由 kind 推导。
+ * 图表只表达“这是图/表/公式 + 标题/备注 + 位置”，不再携带编号、
+ * 标签或归属段落；叠加层展示的“图/表/式”由 kind 推导。
  */
 export interface FigureAnnotation {
   id: string
-  kind: 'figure' | 'table'
+  kind: FigureKind
   caption: string
   note: string
   page: number
@@ -122,11 +138,18 @@ export interface FigureCreatePayload extends FigureDraftPayload {
   bbox: number[]
 }
 
-/** PdfPreview 拖框结束后抛给工作区的选区；previewUrl 仅用于弹窗预览。 */
+/**
+ * PdfPreview 拖框结束后抛给工作区的选区。
+ *
+ * - previewUrl 仅用于弹窗预览（公式流程不弹窗，可忽略）；
+ * - kind 指明是哪一种截图模式产生的选区：图片／表格走弹窗，
+ *   公式直接创建记录。缺省按 'figure' 处理，兼容旧调用方。
+ */
 export interface FigureRegionSelection {
   page: number
   bbox: number[]
   previewUrl?: string
+  kind?: CaptureKind
 }
 
 export interface AnnotationRecord {

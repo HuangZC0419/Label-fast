@@ -517,7 +517,7 @@ def build_graph_rows(
         figure_ids.add(node_id)
         kind = str(figure.get("kind") or "figure")
         caption = str(figure.get("caption") or "")
-        type_label = "表" if kind == "table" else "图"
+        type_label = "表" if kind == "table" else ("式" if kind == "formula" else "图")
         rows.append(
             {
                 "record": "node",

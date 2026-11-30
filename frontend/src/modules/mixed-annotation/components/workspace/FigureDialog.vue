@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { FigureAnnotation, FigureDraftPayload } from '../../types'
 import { figureAssetUrl, recognizeFigureCaption } from '../../api/client'
+import { figureKindName } from '../../utils/figureKind'
 
 /**
  * 图表（截图）元数据弹窗。
@@ -10,6 +11,8 @@ import { figureAssetUrl, recognizeFigureCaption } from '../../api/client'
  * - 只负责表单与预览，不直接发请求；提交/删除由 MixedWorkspace 编排，
  *   这样上传失败时弹窗可以保留输入并展示后端 detail。
  * - 表单在打开时初始化一次；父组件重试期间不重建，避免丢失用户输入。
+ * - 公式记录（kind=formula）的创建不经过本弹窗（F2 拖框后直接落库），
+ *   但编辑已有公式仍需打开这里：类型只做只读展示，标题换成只读编号，备注可改。
  */
 
 const props = withDefaults(
@@ -145,10 +148,19 @@ const previewSource = computed(() => {
 })
 
 const displayError = computed(() => localError.value || props.serverError || '')
-const kindText = computed(() => (kind.value === 'table' ? '表' : '图'))
-const dialogTitle = computed(() =>
-  editable.value ? '编辑图表标注' : '新建图表标注',
-)
+const isFormula = computed(() => kind.value === 'formula')
+/** 按钮与提示里的类型名：图 / 表 / 公式。 */
+const kindText = computed(() => figureKindName(kind.value))
+/** 公式编号：编辑公式时以只读文本展示，公式不允许改标题。 */
+const formulaCaption = computed(() => caption.value.trim() || '公式')
+const dialogTitle = computed(() => {
+  if (isFormula.value) return editable.value ? '编辑公式标注' : '新建公式标注'
+  return editable.value ? '编辑图表标注' : '新建图表标注'
+})
+const eyebrowText = computed(() => {
+  if (isFormula.value) return editable.value ? 'Edit Formula' : 'New Formula'
+  return editable.value ? 'Edit Figure' : 'New Figure'
+})
 
 watch(previewSource, () => {
   previewFailed.value = false
@@ -160,6 +172,8 @@ watch(previewSource, () => {
 
 function chooseKind(next: FigureAnnotation['kind']): void {
   if (editable.value || props.submitting || kind.value === next) return
+  // 公式记录只能由 F2 拖框创建（自动编号），弹窗里不允许新建公式。
+  if (next === 'formula') return
   kindTouched.value = true
   kind.value = next
 }
@@ -291,7 +305,7 @@ onBeforeUnmount(() => {
         <form class="fd-form" @submit.prevent="handleSubmit">
           <header class="fd-head">
             <div class="fd-head-copy">
-              <span class="fd-eyebrow">{{ editable ? 'Edit Figure' : 'New Figure' }}</span>
+              <span class="fd-eyebrow">{{ eyebrowText }}</span>
               <h2 id="figure-dialog-title" class="fd-title">{{ dialogTitle }}</h2>
             </div>
             <button
@@ -367,11 +381,32 @@ onBeforeUnmount(() => {
                   >
                     表
                   </button>
+                  <!--
+                    公式：创建不走本弹窗（F2 拖框直接落库并自动编号），
+                    因此新建态禁用本项，只用于编辑已有公式时展示类型。
+                  -->
+                  <button
+                    type="button"
+                    class="fd-kind-btn"
+                    :class="{ 'is-active': kind === 'formula' }"
+                    :aria-pressed="kind === 'formula'"
+                    :disabled="!editable"
+                    title="公式请按 F2 拖框直接创建"
+                    @click="chooseKind('formula')"
+                  >
+                    公式
+                  </button>
                 </div>
                 <span class="fd-kind-note">类型创建后不可修改</span>
               </fieldset>
 
-              <label class="fd-field">
+              <!-- 公式不需要用户标题：编辑时展示只读编号，避免误改自动编号。 -->
+              <div v-if="isFormula" class="fd-field">
+                <span class="fd-field-label">编号</span>
+                <span class="fd-field-static">{{ formulaCaption }}</span>
+                <span class="fd-field-hint">公式编号自动生成，不可修改；备注仍可编辑</span>
+              </div>
+              <label v-else class="fd-field">
                 <span class="fd-field-label">标题</span>
                 <input
                   ref="captionInputRef"
@@ -878,6 +913,26 @@ onBeforeUnmount(() => {
 .fd-field textarea:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+/* 只读编号（公式）：样式与输入框同高同边距，但视觉上明确“不可编辑”。 */
+.fd-field-static {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 7px 9px;
+  border: 1px dashed var(--fd-line-strong);
+  border-radius: 8px;
+  background: var(--fd-sunken);
+  color: var(--fd-ink-2);
+  font-family: var(--fd-mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fd-field-hint {
+  font-size: 9.5px;
+  color: var(--fd-ink-4);
 }
 
 /* 标题自动识别的状态行：弱提示 + 两个文字按钮，不抢表单主体的注意力。 */

@@ -8,12 +8,14 @@ import type {
 } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type {
+  CaptureKind,
   FigureAnnotation,
   FigureRegionSelection,
   MixedFile,
 } from '../../types'
 import { apiUrl } from '../../api/client'
 import { buildPageAnchors, type ScrollInfo } from '../../utils/scrollSync'
+import { figureKindClass, figureKindLabel } from '../../utils/figureKind'
 
 /**
  * 原始 PDF / 图片预览。
@@ -36,9 +38,16 @@ const props = withDefaults(
   defineProps<{
     file: MixedFile
     figures?: FigureAnnotation[]
+    /**
+     * 是否正在保存截图记录。
+     * 公式模式拖框后仍保持激活（可连续标注），保存期间必须挡住新的拖框，
+     * 否则用户会以为框选生效但请求被忽略。
+     */
+    captureBusy?: boolean
   }>(),
   {
     figures: () => [],
+    captureBusy: false,
   },
 )
 
@@ -105,12 +114,19 @@ const pages = ref<PdfPageEntry[]>([])
 const figureLookup = computed(() => props.figures)
 
 const captureMode = ref(false)
+/**
+ * 当前截图模式的类型：图片／表格（figure）或公式（formula）。
+ * 两种模式互斥：进入其中一种时会直接切换 captureKind，不会并行存在。
+ */
+const captureKind = ref<CaptureKind>('figure')
 const selection = ref<{ page: number; rect: SelectionRect } | null>(null)
 /**
  * 外部请求进入截图模式时，PDF/图片可能仍在加载；
- * 记录请求，待 canCapture 变为 true 后自动进入。
+ * 记录请求（含类型），待 canCapture 变为 true 后自动进入。
  */
 const pendingCapture = ref(false)
+/** 排队中的截图类型：与 pendingCapture 配对，避免就绪后进错模式。 */
+const pendingCaptureKind = ref<CaptureKind>('figure')
 
 /* ============================================================
    非响应式运行时句柄
@@ -200,14 +216,14 @@ function buildFigureOverlay(
   const bottom = clamp(Math.max(y0, y1), 0, baseHeight)
   if (right - left < 0.5 || bottom - top < 0.5) return null
 
-  // 图表不再有编号/标签字段：叠加层固定展示“图/表”，标题只用 caption。
-  const label = figure.kind === 'table' ? '表' : '图'
+  // 截图记录不再有编号/标签字段：叠加层展示“图/表/式”，标题只用 caption。
+  const label = figureKindLabel(figure.kind)
   const caption = typeof figure.caption === 'string' ? figure.caption.trim() : ''
   return {
     figure,
     label,
     title: caption || label,
-    kindClass: figure.kind === 'table' ? 'is-table' : 'is-figure',
+    kindClass: figureKindClass(figure.kind),
     style: {
       left: `${((left / baseWidth) * 100).toFixed(4)}%`,
       top: `${((top / baseHeight) * 100).toFixed(4)}%`,
@@ -828,15 +844,28 @@ function handleImageError(): void {
    ============================================================ */
 
 /**
- * 按钮与 F3 共用的开关：正在标注 → 退出；否则进入。
+ * 图片／表格按钮与 F3 共用的开关：正在图片模式 → 退出；否则进入图片模式。
+ * 当前处于公式模式时按此按钮等价于「切换到图片模式」。
  * 资源未就绪时交给 startCapture 排队，避免按钮「点了没反应」。
  */
 function toggleCaptureMode(): void {
-  if (captureMode.value) {
+  if (captureMode.value && captureKind.value === 'figure') {
     exitCaptureMode()
     return
   }
-  startCapture()
+  startCapture('figure')
+}
+
+/**
+ * 公式按钮与 F2 共用的开关：正在公式模式 → 退出；否则进入公式模式。
+ * 当前处于图片模式时会直接切到公式模式（两种模式互斥）。
+ */
+function toggleFormulaCapture(): void {
+  if (captureMode.value && captureKind.value === 'formula') {
+    exitCaptureMode()
+    return
+  }
+  startCapture('formula')
 }
 
 function exitCaptureMode(): void {
@@ -845,22 +874,32 @@ function exitCaptureMode(): void {
   pendingCapture.value = false
 }
 
+/** 真正进入某种截图模式：切换类型并清掉上一次的拖框残留。 */
+function enterCaptureMode(kind: CaptureKind): void {
+  captureKind.value = kind
+  captureMode.value = true
+  selection.value = null
+}
+
 /**
  * 外部入口：进入拖框截图模式。
- * 若当前还不能截图（PDF 仍在加载、图片未加载完成），先记下请求，
+ * 若当前还不能截图（PDF 仍在加载、图片未加载完成），先记下请求与类型，
  * 由 canCapture 的 watch 在就绪后自动进入，避免主工具栏按钮点了没反应。
  */
-function startCapture(): void {
+function startCapture(kind: CaptureKind = 'figure'): void {
+  pendingCaptureKind.value = kind
   if (canCapture.value) {
     pendingCapture.value = false
-    if (!captureMode.value) {
-      captureMode.value = true
-      selection.value = null
-    }
+    enterCaptureMode(kind)
     return
   }
   if (error.value || imageError.value) return
   pendingCapture.value = true
+}
+
+/** 公式标注的独立入口：供 F2 与顶栏按钮调用。 */
+function startFormulaCapture(): void {
+  startCapture('formula')
 }
 
 function selectFigure(figure: FigureAnnotation): void {
@@ -888,7 +927,7 @@ function pageBaseSize(page: number): PageBaseSize | null {
 }
 
 function handleSelectionPointerDown(event: PointerEvent, page: number): void {
-  if (!captureMode.value || event.button !== 0) return
+  if (!captureMode.value || props.captureBusy || event.button !== 0) return
   const layer = event.currentTarget as HTMLElement | null
   if (!layer) return
 
@@ -960,13 +999,19 @@ function handleSelectionPointerUp(event: PointerEvent, page: number): void {
   }
 
   const previewUrl = buildSelectionPreview(page, rect, bounds)
+  // 先取当前模式类型：退出模式时不重置 captureKind，但仍显式快照一次，
+  // 保证事件里的 kind 一定是这次拖框所属的模式。
+  const kind = captureKind.value
   selection.value = null
-  captureMode.value = false
+  // 图片／表格模式：松手即交给弹窗，退出截图模式；
+  // 公式模式：保持激活以便连续框选多条公式，由 F2 / Esc 显式退出。
+  if (kind === 'figure') captureMode.value = false
 
   emit('region-selected', {
     page: isPdf.value ? page : 1,
     bbox: [round2(x0), round2(y0), round2(x1), round2(y1)],
     previewUrl,
+    kind,
   })
 }
 
@@ -1257,33 +1302,34 @@ function formatError(cause: unknown): string {
 
 function handleKeydown(event: KeyboardEvent): void {
   if (event.defaultPrevented) return
+  // Esc 退出任意一种截图模式（图片／表格、公式）。
   if (event.key === 'Escape' && captureMode.value) {
     event.preventDefault()
     exitCaptureMode()
   }
-  /* F3 由 MixedWorkspace 统一处理：预览未打开时也能先打开面板再进入截图模式。 */
+  /* F2 / F3 由 MixedWorkspace 统一处理：预览未打开时也能先打开面板再进入截图模式。 */
 }
 
-// 延迟请求：资源就绪后自动进入截图模式。
+// 延迟请求：资源就绪后自动进入排队中的截图模式（按排队时记录的类型）。
 watch(canCapture, (ready) => {
   if (!ready || !pendingCapture.value) return
   pendingCapture.value = false
-  if (!captureMode.value) {
-    captureMode.value = true
-    selection.value = null
-  }
+  enterCaptureMode(pendingCaptureKind.value)
 })
 
 /**
  * 供 MixedWorkspace 使用：
- * - startCapture：外部触发截图模式（预览头部按钮仍是主要入口）；
+ * - startCapture / startFormulaCapture：外部触发某种截图模式（顶栏按钮仍是主要入口）；
+ * - toggleCaptureMode / toggleFormulaCapture：F2 / F3 的开关动作；
  * - captureRegion：弹窗确认后按 bbox + 页码生成高清截图；
  * - setScrollRatio / getScrollRatio：与 Markdown 画布同步滚动。
  */
 defineExpose({
   captureRegion,
   startCapture,
+  startFormulaCapture,
   toggleCaptureMode,
+  toggleFormulaCapture,
   getScrollInfo,
   scrollToPosition,
   setScrollRatio,
@@ -1344,11 +1390,11 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="head-capture"
-          :class="{ 'is-active': captureMode }"
+          :class="{ 'is-active': captureMode && captureKind === 'figure' }"
           :disabled="!canCapture"
-          :aria-pressed="captureMode"
+          :aria-pressed="captureMode && captureKind === 'figure'"
           :title="
-            captureMode
+            captureMode && captureKind === 'figure'
               ? '退出图片／表格标注（F3 或 Esc）'
               : '拖拽框选区域并标注为图片或表格（F3）'
           "
@@ -1358,8 +1404,27 @@ onBeforeUnmount(() => {
             <path d="M6 2v14a2 2 0 0 0 2 2h14" />
             <path d="M18 22V8a2 2 0 0 0-2-2H2" />
           </svg>
-          {{ captureMode ? '退出标注' : '图片／表格标注' }}
+          {{ captureMode && captureKind === 'figure' ? '退出标注' : '图片／表格标注' }}
           <kbd class="head-capture-kbd" aria-hidden="true">F3</kbd>
+        </button>
+        <button
+          type="button"
+          class="head-capture head-capture--formula"
+          :class="{ 'is-active': captureMode && captureKind === 'formula' }"
+          :disabled="!canCapture"
+          :aria-pressed="captureMode && captureKind === 'formula'"
+          :title="
+            captureMode && captureKind === 'formula'
+              ? '退出公式标注（F2 或 Esc）'
+              : '拖拽框选公式区域，自动创建「公式N」记录（F2）'
+          "
+          @click="toggleFormulaCapture"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 5H6l7 7-7 7h12" />
+          </svg>
+          {{ captureMode && captureKind === 'formula' ? '退出公式' : '公式标注' }}
+          <kbd class="head-capture-kbd" aria-hidden="true">F2</kbd>
         </button>
         <span class="pdf-type">{{ isPdf ? 'PDF' : 'IMG' }}</span>
         <button type="button" class="icon-btn" title="关闭预览" aria-label="关闭预览" @click="emit('close')">
@@ -1370,11 +1435,28 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <div v-if="captureMode" class="capture-banner" role="status">
-      拖拽框选要标注为图片或表格的区域（任意页均可），按 Esc 或 F3 退出标注模式
+    <div
+      v-if="captureMode"
+      class="capture-banner"
+      :class="{ 'capture-banner--formula': captureKind === 'formula' }"
+      role="status"
+    >
+      <template v-if="captureKind === 'formula'">
+        <template v-if="captureBusy">正在保存上一条公式…保存完成后可继续框选（Esc 退出）</template>
+        <template v-else>
+          拖拽框选公式区域（任意页均可），松手后自动创建「公式N」记录；按 Esc 或 F2 退出公式模式
+        </template>
+      </template>
+      <template v-else>
+        拖拽框选要标注为图片或表格的区域（任意页均可），按 Esc 或 F3 退出标注模式
+      </template>
     </div>
     <div v-else-if="pendingCapture" class="capture-notice" role="status">
-      正在等待预览加载完成，就绪后将自动进入图片／表格标注模式…
+      {{
+        pendingCaptureKind === 'formula'
+          ? '正在等待预览加载完成，就绪后将自动进入公式标注模式…'
+          : '正在等待预览加载完成，就绪后将自动进入图片／表格标注模式…'
+      }}
     </div>
 
     <template v-if="!isPdf">
@@ -1550,6 +1632,8 @@ onBeforeUnmount(() => {
   --pp-signal-deep: var(--signal-deep, #c44722);
   --pp-signal-soft: var(--signal-soft, #fbe8e1);
   --pp-signal-ink: var(--signal-ink, #8e2f14);
+  --pp-warning: var(--warning, #a9761e);
+  --pp-warning-bg: var(--warning-bg, #faf2e1);
   --pp-danger: var(--danger, #b5403a);
   --pp-mono: var(--font-mono, 'Geist Mono', ui-monospace, Consolas, monospace);
   --pp-display: var(--font-display, 'Instrument Serif', Georgia, serif);
@@ -1572,18 +1656,25 @@ onBeforeUnmount(() => {
 .pdf-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
+  row-gap: 8px;
   flex-shrink: 0;
   padding: 12px 14px;
   border-bottom: 1px solid var(--pp-line);
 }
 
+/*
+ * 顶栏现在是「标题 + 图片／表格 + 公式 + 类型章 + 关闭」，
+ * 面板被拖窄时不能把按钮裁掉：标题保留最小可读宽度，
+ * 两者放不下就让操作区整体换到第二行（按钮自身也允许换行兜底）。
+ */
 .pdf-head-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 120px;
 }
 
 .pdf-eyebrow {
@@ -1609,6 +1700,8 @@ onBeforeUnmount(() => {
 .pdf-head-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 7px;
   flex-shrink: 0;
 }
@@ -1712,6 +1805,53 @@ onBeforeUnmount(() => {
   color: var(--pp-paper, #f6f3ec);
 }
 
+/*
+ * 公式标注按钮：与「图片／表格标注」同一套语言（同高 36px、同圆角、同 F 键徽标），
+ * 但降一档为次级样式——浅 signal 底 + signal 描边字，避免两个实心主按钮互相抢注意力。
+ */
+.head-capture--formula {
+  border-color: rgba(196, 71, 34, 0.28);
+  background: var(--pp-signal-soft, #fbe8e1);
+  color: var(--pp-signal-ink, #8e2f14);
+  box-shadow: none;
+}
+
+.head-capture--formula:hover:not(:disabled) {
+  border-color: rgba(196, 71, 34, 0.45);
+  background: #f7ddd2;
+  color: var(--pp-signal-ink, #8e2f14);
+  box-shadow: 0 10px 22px -18px rgba(196, 71, 34, 0.7);
+  transform: translateY(-1px);
+}
+
+.head-capture--formula:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 3px rgba(228, 87, 46, 0.22),
+    0 10px 22px -18px rgba(196, 71, 34, 0.7);
+}
+
+.head-capture--formula .head-capture-kbd {
+  border-color: rgba(196, 71, 34, 0.34);
+  background: rgba(196, 71, 34, 0.1);
+  color: var(--pp-signal-ink, #8e2f14);
+}
+
+/* 公式模式进行中：与图片模式的深墨底区分，用暖琥珀底 + signal 描边。 */
+.head-capture--formula.is-active {
+  border-color: rgba(228, 87, 46, 0.55);
+  background: var(--pp-warning-bg, #faf2e1);
+  color: var(--pp-warning, #a9761e);
+  box-shadow:
+    0 0 0 2px rgba(169, 118, 30, 0.22),
+    0 10px 22px -18px rgba(169, 118, 30, 0.6);
+}
+
+.head-capture--formula.is-active:hover:not(:disabled) {
+  background: #f6ead2;
+  color: var(--pp-warning, #a9761e);
+}
+
 .capture-banner,
 .capture-notice {
   flex-shrink: 0;
@@ -1725,6 +1865,12 @@ onBeforeUnmount(() => {
 .capture-banner {
   background: var(--pp-signal-soft);
   color: var(--pp-signal-ink);
+}
+
+/* 公式模式提示条：琥珀色系，和图片／表格模式的 signal 底色区分开。 */
+.capture-banner--formula {
+  background: var(--pp-warning-bg, #faf2e1);
+  color: var(--pp-warning, #a9761e);
 }
 
 .capture-notice {
@@ -1956,6 +2102,18 @@ onBeforeUnmount(() => {
 .figure-box.is-table:hover {
   background: rgba(59, 110, 143, 0.2);
   box-shadow: 0 0 0 2px rgba(59, 110, 143, 0.22);
+}
+
+/* 公式叠加框：琥珀色系，与图表（橙）、表格（蓝）三者一眼可分。 */
+.figure-box.is-formula {
+  border-color: var(--pp-warning, #a9761e);
+  background: rgba(169, 118, 30, 0.1);
+  color: var(--pp-warning, #a9761e);
+}
+
+.figure-box.is-formula:hover {
+  background: rgba(169, 118, 30, 0.2);
+  box-shadow: 0 0 0 2px rgba(169, 118, 30, 0.22);
 }
 
 .figure-box-label {

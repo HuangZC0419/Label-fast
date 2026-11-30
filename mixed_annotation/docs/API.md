@@ -292,6 +292,7 @@
 ```
 
 约束：PNG magic；≤20MB；`page` 在文档范围内；`bbox` 落在页面尺寸内（有 `pages.json` 时）。图表不归属段落，也不再有编号/标签字段。
+`kind` 支持 `figure` / `table` / `formula`；公式记录的 `caption` 由前端自动编号为「公式N」，id 前缀为 `fml_`。
 
 ### 导出结构
 

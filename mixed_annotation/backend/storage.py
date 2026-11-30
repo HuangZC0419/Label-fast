@@ -1659,7 +1659,7 @@ def _normalize_figure_record(raw: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         page = 0
     kind = str(raw.get("kind") or "")
-    if kind not in {"figure", "table"}:
+    if kind not in {"figure", "table", "formula"}:
         kind = "figure"
     return {
         "id": str(raw.get("id") or ""),
@@ -1768,7 +1768,7 @@ def reset_annotations(
 # 图表（PDF 拖框截图）
 # ---------------------------------------------------------------------------
 
-_FIGURE_KINDS = {"figure": "fig", "table": "tbl"}
+_FIGURE_KINDS = {"figure": "fig", "table": "tbl", "formula": "fml"}
 _FIGURE_EDITABLE_FIELDS = ("caption", "note")
 
 

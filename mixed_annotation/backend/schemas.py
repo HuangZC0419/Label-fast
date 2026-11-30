@@ -244,7 +244,7 @@ class ParagraphAnnotation(BaseModel):
 class FigureCreate(BaseModel):
     """图表创建元数据；截图 PNG 通过 multipart 的 file 字段上传。"""
 
-    kind: Literal["figure", "table"]
+    kind: Literal["figure", "table", "formula"]
     page: int = Field(ge=1)
     bbox: list[float] = Field(min_length=4, max_length=4)
     caption: str = ""
