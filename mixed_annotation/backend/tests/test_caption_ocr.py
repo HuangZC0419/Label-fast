@@ -69,6 +69,21 @@ def test_extract_section_numbers_and_full_width() -> None:
     assert extract_caption(_lines("图３ 液压系统")) == "图3 液压系统"
 
 
+def test_extract_appendix_table_numbers() -> None:
+    # 国标附录里的表编号是字母 + 点号：表A.2、表B.1.1，不能只认纯数字。
+    assert (
+        extract_caption(_lines("表A.2 Si的实验室间试验所得结果（续）"))
+        == "表A.2 Si的实验室间试验所得结果(续)"
+    )
+    assert (
+        extract_caption(_lines("表A.2Si的实验室间试验所得结果"))
+        == "表A.2 Si的实验室间试验所得结果"
+    )
+    assert extract_caption(_lines("表 A.2")) == "表A.2"
+    assert extract_caption(_lines("图B.1 附录示意图")) == "图B.1 附录示意图"
+    assert extract_caption(_lines("表A.2（续）")) == "表A.2 (续)"
+
+
 def test_ignore_body_references() -> None:
     # 没有分隔符的正文引用，以及「图3 所示…」都不应当作标题。
     assert extract_caption(_lines("图3所示结构应满足要求")) == ""
