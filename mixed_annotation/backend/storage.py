@@ -80,6 +80,21 @@ def _read_json(path: Path, default: Any) -> Any:
         raise ServiceError(500, f"读取数据文件失败：{path.name}") from exc
 
 
+def _read_json_for_scan(path: Path, default: Any) -> Any:
+    """只读扫描用的容错 JSON 读取：任何失败都返回 ``default``，绝不抛异常。
+
+    与 ``_read_json`` 的差异是错误策略：``_read_json`` 服务于「单文件读写」，
+    数据损坏必须让调用方看到 500；而跨全库的只读统计里，单个损坏文件不能
+    打断整体口径，因此解码失败、编码异常、IO 失败都按「跳过」处理。
+    """
+
+    try:
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError, UnicodeError):
+        return default
+
+
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
@@ -2473,3 +2488,106 @@ def requeue_interrupted_conversions() -> int:
             )
             changed += 1
     return changed
+
+
+# ---------------------------------------------------------------------------
+# 全局统计（只读）
+# ---------------------------------------------------------------------------
+
+
+def _scan_child_dirs(parent: Path) -> list[Path]:
+    """列出目录下的子目录；父目录不存在或不可读时返回空列表。
+
+    扫描期间可能有并发删除/重命名，``iterdir`` 抛 ``OSError`` 时按空处理；
+    ``is_dir()`` 对已消失的路径只会返回 False，不会抛错。
+    """
+
+    try:
+        children = sorted(parent.iterdir(), key=lambda path: path.name)
+    except OSError:
+        logger.warning("全局统计跳过不可读目录：%s", parent)
+        return []
+    return [child for child in children if child.is_dir()]
+
+
+def annotation_summary() -> dict[str, int]:
+    """扫描磁盘统计全局标注量，只返回数量，不返回任何明细。
+
+    口径与根目录 ``export_annotation_summary.py`` 完全一致：
+    直接遍历 ``PROJECTS_DIR`` 下每个项目目录（不依赖 ``projects.json`` 索引，
+    索引与磁盘不一致时也能得到真实值）；每个项目读 ``project.json`` 取
+    ``name``，失败回退目录名；遍历 ``files/*/meta.json``，只有同时存在
+    ``annotations.json`` 且 ``spans`` / ``figures`` 至少含一个 dict 条目的
+    文件才算「已标注文档」。
+
+    返回值：
+
+    - ``projects``：有已标注文档的项目名去重数
+    - ``documents``：已标注文档数
+    - ``knowledge``：``spans`` 中 dict 条目总数
+    - ``figures``：``figures`` 中 dict 条目总数
+    - ``entries``：``knowledge + figures``（多模态知识总数）
+
+    性能与安全：
+
+    - 全程只读，不修改任何文件，因此**不获取** ``_LOCK``：全库扫描可能耗时
+      数秒，持有全局写锁会把上传、标注、队列等写请求全部阻塞。代价是读到
+      某个正在被原子替换的文件时可能拿到旧值，对「左上角统计」可接受。
+    - 损坏/不可读的 JSON 一律跳过，不让单个坏文件导致接口 500。
+    """
+
+    summary = {
+        "projects": 0,
+        "documents": 0,
+        "knowledge": 0,
+        "figures": 0,
+        "entries": 0,
+    }
+    projects_dir = PROJECTS_DIR
+    if not projects_dir.is_dir():
+        return summary
+
+    annotated_projects: set[str] = set()
+    documents = 0
+    knowledge = 0
+    figures = 0
+
+    for project_dir in _scan_child_dirs(projects_dir):
+        project_meta = _read_json_for_scan(project_dir / "project.json", None)
+        if not isinstance(project_meta, dict):
+            project_meta = {}
+        project_name = (
+            str(project_meta.get("name") or "").strip() or project_dir.name
+        )
+
+        project_documents = 0
+        for file_dir in _scan_child_dirs(project_dir / "files"):
+            # 没有 meta.json 的目录不算文件（可能是残留的半截上传目录）。
+            if not (file_dir / "meta.json").is_file():
+                continue
+            annotations = _read_json_for_scan(
+                file_dir / "annotations.json", None
+            )
+            if not isinstance(annotations, dict):
+                # 无标注文件 / 标注 JSON 损坏：都按「未标注」跳过。
+                continue
+            span_count = len(_dict_list(annotations, "spans"))
+            figure_count = len(_dict_list(annotations, "figures"))
+            if not span_count and not figure_count:
+                continue
+
+            project_documents += 1
+            knowledge += span_count
+            figures += figure_count
+
+        if project_documents:
+            # 按项目名去重：同名项目（目录名带 (2) 后缀）只算一个项目。
+            annotated_projects.add(project_name)
+            documents += project_documents
+
+    summary["projects"] = len(annotated_projects)
+    summary["documents"] = documents
+    summary["knowledge"] = knowledge
+    summary["figures"] = figures
+    summary["entries"] = knowledge + figures
+    return summary

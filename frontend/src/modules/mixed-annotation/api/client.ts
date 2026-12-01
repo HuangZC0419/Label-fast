@@ -166,6 +166,68 @@ export async function fetchBlocks(fileId: string): Promise<BlocksPayload> {
 }
 
 /* ============================================================
+   全局标注统计（左上角信息条）
+   ============================================================ */
+
+/**
+ * `GET /api/stats/annotation-summary` 的响应。
+ * `entries` 是「文本实体 + 图表/公式」的合计，由后端给出；缺失时前端按分项求和兜底。
+ */
+export interface AnnotationSummary {
+  /** 覆盖的项目数。 */
+  projects: number
+  /** 已标注文档数。 */
+  documents: number
+  /** 文本实体条数。 */
+  knowledge: number
+  /** 图表 / 公式份数。 */
+  figures: number
+  /** 多模态知识总量（= knowledge + figures）。 */
+  entries: number
+}
+
+/** 统计字段归一化：只接受有限的正数，非法值按 0 处理，避免把 NaN 渲染到界面。 */
+function toStatCount(value: unknown): number {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0
+}
+
+/**
+ * 把响应整理成固定结构的统计对象。
+ *
+ * 之所以前端再做一层归一化：该接口是后加的可选能力（旧后端返回 404），
+ * 且未来字段可能增减；统计条属于装饰性信息，绝不能因为字段缺失把页面打崩。
+ */
+function normalizeAnnotationSummary(payload: unknown): AnnotationSummary {
+  const record =
+    payload !== null && typeof payload === 'object'
+      ? (payload as Record<string, unknown>)
+      : {}
+  const knowledge = toStatCount(record.knowledge)
+  const figures = toStatCount(record.figures)
+  return {
+    projects: toStatCount(record.projects),
+    documents: toStatCount(record.documents),
+    knowledge,
+    figures,
+    entries: toStatCount(record.entries) || knowledge + figures,
+  }
+}
+
+/**
+ * 读取全局标注统计。
+ *
+ * 失败语义交给调用方：旧后端没有该接口时会抛 404 的 ApiError，
+ * 调用方应静默隐藏统计条，不要把它当成页面级错误展示。
+ */
+export async function fetchAnnotationSummary(): Promise<AnnotationSummary> {
+  const payload = await apiFetch<Partial<AnnotationSummary>>(
+    '/api/stats/annotation-summary',
+  )
+  return normalizeAnnotationSummary(payload)
+}
+
+/* ============================================================
    跨项目标签目录
    ============================================================ */
 

@@ -4,6 +4,7 @@ import '../styles/markdown.css'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AppHeader from '../components/AppHeader.vue'
 import FileList from '../components/project/FileList.vue'
+import AnnotationStatsBar from '../components/project/AnnotationStatsBar.vue'
 import ProjectDictionaryCard from '../components/project/ProjectDictionaryCard.vue'
 import ProjectSettingsDialog from '../components/project/ProjectSettingsDialog.vue'
 import ExportExcelDialog from '../components/project/ExportExcelDialog.vue'
@@ -15,7 +16,14 @@ import ImportLabelsDialog from '../components/project/ImportLabelsDialog.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import EmptyState from '../components/common/EmptyState.vue'
 import MixedWorkspace from '../components/workspace/MixedWorkspace.vue'
-import { ApiError, apiFetch, downloadProjectExcel, downloadProjectZip } from '../api/client'
+import {
+  ApiError,
+  apiFetch,
+  downloadProjectExcel,
+  downloadProjectZip,
+  fetchAnnotationSummary,
+} from '../api/client'
+import type { AnnotationSummary } from '../api/client'
 import type {
   BatchSummary,
   ConversionOptions,
@@ -657,6 +665,17 @@ async function refreshSelectedFile(): Promise<void> {
   if (projectId) void refreshLabelUsage(projectId)
 }
 
+/**
+ * 工作区保存成功（@saved）入口。
+ *
+ * 自动保存可能每 1–2 秒触发一次，统计条不能跟着发请求：
+ * 只在这里打一次防抖信号，由 scheduleAnnotationStatsRefresh 合并成单次请求。
+ */
+function onWorkspaceSaved(): void {
+  void refreshSelectedFile()
+  scheduleAnnotationStatsRefresh()
+}
+
 /* ------------------------------------------------------------------ */
 /* 项目操作                                                            */
 /* ------------------------------------------------------------------ */
@@ -919,11 +938,13 @@ async function submitShortcuts(payload: ProjectShortcutsPatch): Promise<void> {
 /** 切换项目时关闭这些项目级弹窗，避免草稿作用于错误的项目。 */
 watch(
   () => currentProject.value?.id,
-  () => {
+  (_id, previousId) => {
     splitOpen.value = false
     shortcutOpen.value = false
     // 导入弹窗承载的是「当前项目」的上传目标，切项目/删项目后必须关闭。
     importOpen.value = false
+    // 首次挂载由 onMounted 负责加载；这里只在真正「切换」时刷新，避免启动时重复请求。
+    if (previousId) scheduleAnnotationStatsRefresh()
   },
 )
 
@@ -1298,6 +1319,8 @@ async function flushDictionarySave(): Promise<void> {
     scheduleDictionaryIdleReset()
     // 引用计数可能随删除/新增变化，刷新后「字典缺失」区域才会同步。
     void refreshLabelUsage(projectId, { force: true })
+    // 字典落盘后合并刷新一次统计条：连续增删只触发一次请求。
+    scheduleAnnotationStatsRefresh()
   } catch (error) {
     if (generation !== dictionaryGeneration) return
     const current = currentProject.value
@@ -2079,13 +2102,100 @@ async function submitExcelExport(projectIds: string[]): Promise<void> {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* 全局标注统计（左上角信息条）                                        */
+/* ------------------------------------------------------------------ */
+
+/** 全局统计快照；null 表示尚未加载或接口不可用（统计条自动隐藏）。 */
+const annotationStats = ref<AnnotationSummary | null>(null)
+const statsLoading = ref(false)
+
+/** 刷新防抖窗口：自动保存/字典保存都是高频事件，合并成一次请求。 */
+const STATS_REFRESH_DEBOUNCE = 500
+
+let statsDebounceTimer: number | null = null
+/** 请求令牌：只接受最新一次响应，避免切换项目时旧响应覆盖新数据。 */
+let statsRequestToken = 0
+let statsInFlight = false
+let statsRerun = false
+/**
+ * 统计接口不可用（旧后端未重启返回 404）。
+ * 置位后不再重复请求，避免每次保存都打一次必然失败的接口。
+ */
+let statsUnavailable = false
+
+/**
+ * 拉取全局统计。
+ *
+ * 静默契约：任何失败都不写 actionError / notice，只把 stats 置空让统计条消失；
+ * 唯一例外是 404 —— 它代表「后端还没这个接口」，直接永久关闭请求。
+ */
+async function loadAnnotationStats(): Promise<void> {
+  if (statsUnavailable) return
+  if (statsInFlight) {
+    statsRerun = true
+    return
+  }
+
+  statsInFlight = true
+  const token = ++statsRequestToken
+  // 已有数据时后台刷新不闪回加载态，数字保持稳定。
+  if (!annotationStats.value) statsLoading.value = true
+
+  try {
+    const summary = await fetchAnnotationSummary()
+    if (token !== statsRequestToken || statsUnavailable) return
+    annotationStats.value = summary
+  } catch (error) {
+    if (token !== statsRequestToken) return
+    annotationStats.value = null
+    if (error instanceof ApiError && error.status === 404) {
+      statsUnavailable = true
+    }
+  } finally {
+    if (token === statsRequestToken) {
+      statsInFlight = false
+      statsLoading.value = false
+      if (statsRerun && !statsUnavailable) {
+        statsRerun = false
+        void loadAnnotationStats()
+      } else {
+        statsRerun = false
+      }
+    }
+  }
+}
+
+/** 合并短时间内的多次刷新请求（自动保存、字典保存、切换项目共用）。 */
+function scheduleAnnotationStatsRefresh(): void {
+  if (statsUnavailable) return
+  if (statsDebounceTimer !== null) window.clearTimeout(statsDebounceTimer)
+  statsDebounceTimer = window.setTimeout(() => {
+    statsDebounceTimer = null
+    void loadAnnotationStats()
+  }, STATS_REFRESH_DEBOUNCE)
+}
+
+/** 卸载时清掉未触发的刷新，避免组件销毁后仍发出请求。 */
+function disposeAnnotationStats(): void {
+  if (statsDebounceTimer !== null) {
+    window.clearTimeout(statsDebounceTimer)
+    statsDebounceTimer = null
+  }
+  statsRequestToken += 1
+}
+
 onMounted(() => {
   void loadProjects()
+  // 初始加载一次：统计是全局维度，不依赖当前选中项目。
+  void loadAnnotationStats()
 })
 
 onUnmounted(() => {
   stopPolling()
   detailRequest += 1
+  // 统计条的防抖与在途令牌随组件一起作废。
+  disposeAnnotationStats()
   // 卸载前清掉防抖窗口；已有待提交修改尽力发出，不静默丢弃。
   clearDictionaryDebounceTimer()
   if (hasDictionaryPending()) void flushDictionarySave()
@@ -2131,6 +2241,12 @@ onUnmounted(() => {
 
     <div class="mx-body">
       <aside class="project-sidebar" aria-label="文件">
+        <!--
+          左上角全局统计条：位于字典卡片之上，纯展示。
+          接口未就绪（404）或请求失败时组件自身不渲染，不占位、不报错。
+        -->
+        <AnnotationStatsBar :stats="annotationStats" :loading="statsLoading" />
+
         <ProjectDictionaryCard
           v-if="currentProject"
           ref="dictionaryCardRef"
@@ -2227,7 +2343,7 @@ onUnmounted(() => {
             :labels="currentProject.labels"
             :relation-types="currentProject.relation_types"
             :shortcuts="currentProject.shortcuts ?? {}"
-            @saved="refreshSelectedFile"
+            @saved="onWorkspaceSaved"
             @refresh="refreshSelectedFile"
             @edit-shortcuts="openShortcutDialog"
             @reconvert="reconvertSelectedFile"
