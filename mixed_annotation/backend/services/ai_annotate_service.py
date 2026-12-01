@@ -74,6 +74,11 @@ _ANNOTATABLE_BLOCK_TYPES = frozenset(
     {"paragraph", "html", "list", "quote", "blockquote"}
 )
 
+# 列表项：a）/b)、1）/2)、（1）等。国标正文由 MinerU 拆成一行一块，
+# 但人工标注通常把「引导句 + 整个列表」视为一条知识，因此送模型前先合并。
+_LIST_ITEM_RE = re.compile(r"^\s*[（(]?(?:[a-zA-Z]|[0-9]{1,2})[）).、]\s*")
+_LIST_CUE_RE = re.compile(r"(?:如下|下列|包括|以下)[^。；;]*[：:]\s*$")
+
 # 中文引号/括号包裹的片段：模型有时会把整句再包一层引号，导致逐字匹配失败。
 _QUOTE_WRAPPERS = (
     ("“", "”"),
@@ -170,7 +175,8 @@ def _candidate_blocks(blocks: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
     前言/目次/引言里的修订说明不属于「实际性内容」，在送模型前直接排除。
     """
 
-    result: list[dict[str, str]] = []
+    result: list[dict[str, Any]] = []
+    filtered: list[dict[str, Any]] = []
     for block in blocks:
         block_id = str(block.get("id") or "").strip()
         if not block_id:
@@ -186,7 +192,51 @@ def _candidate_blocks(blocks: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
             continue
         if len(text) > AI_ANNOTATE_BLOCK_MAX_CHARS:
             text = text[:AI_ANNOTATE_BLOCK_MAX_CHARS].rstrip()
-        result.append({"id": block_id, "text": text})
+        filtered.append({"id": block_id, "text": text, "section": section})
+
+    # 把连续的列表项合并成一个逻辑段落；若前一块是「...如下：」的引导句，
+    # 也一起并入。这样模型看到的是一段完整内容，不会把 a)/b)/1) 拆成多条。
+    index = 0
+    while index < len(filtered):
+        block = filtered[index]
+        if not _LIST_ITEM_RE.match(block["text"]):
+            result.append({"id": block["id"], "text": block["text"]})
+            index += 1
+            continue
+
+        group_start = index
+        # 引导句已经作为普通块放进 result 时，回退并合并。
+        if (
+            index > 0
+            and result
+            and result[-1]["id"] == filtered[index - 1]["id"]
+            and filtered[index - 1]["section"] == block["section"]
+            and _LIST_CUE_RE.search(filtered[index - 1]["text"])
+        ):
+            result.pop()
+            group_start = index - 1
+
+        end = index
+        while (
+            end + 1 < len(filtered)
+            and filtered[end + 1]["section"] == block["section"]
+            and _LIST_ITEM_RE.match(filtered[end + 1]["text"])
+        ):
+            end += 1
+
+        group_text = "\n".join(
+            filtered[position]["text"]
+            for position in range(group_start, end + 1)
+        )
+        result.append(
+            {
+                "id": filtered[group_start]["id"],
+                "text": group_text,
+                "grouped": end > group_start,
+            }
+        )
+        index = end + 1
+
     return result
 
 
@@ -319,7 +369,10 @@ SYSTEM_PROMPT = (
     "优先完整的句子或完整条目，不得跨分块、不得改写、不得省略、不得自行补字。\n"
     "4. label 必须严格取自用户给出的标签列表；无法确定对应哪个标签时宁可不标。\n"
     "5. 同一分块可以有多个片段，但不要为同一句话重复输出。\n"
-    "6. 只输出严格 JSON，不要 Markdown 代码块、不要任何解释文字，格式为："
+    "6. 同一段落、同一列表属于一条知识：把 a)/b)/1) 等所有列表项连同前面的"
+    "“如下/包括”引导句作为一个整体 quote，不要逐项拆成多条；普通段落也应整体标注，"
+    "不要按单句拆开（同一段明显包含多个独立主题时除外）。\n"
+    "7. 只输出严格 JSON，不要 Markdown 代码块、不要任何解释文字，格式为："
     '{"annotations":[{"blockId":"b0001","quote":"原文片段","label":"标签名"}]}'
 )
 
@@ -689,6 +742,51 @@ def _overlaps(start: int, end: int, ranges: Iterable[tuple[int, int]]) -> bool:
     )
 
 
+def _merge_grouped_suggestions(
+    items: list[dict[str, Any]],
+    grouped_ids: set[str],
+    text: str,
+    existing: list[tuple[int, int]],
+) -> list[dict[str, Any]]:
+    """把同一列表组内同标签的多条建议合并成一条。
+
+    模型即使被要求整体标注，仍可能把 a)/b)/c) 拆开返回；这里做最后一道
+    兜底。合并区间若覆盖到人工已有标注，则保持原样，避免整条被前端重叠过滤。
+    """
+
+    merged: list[dict[str, Any]] = []
+    buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    for item in items:
+        block_id = str(item.get("blockId") or "")
+        if block_id in grouped_ids:
+            buckets.setdefault((block_id, str(item.get("label") or "")), []).append(item)
+        else:
+            merged.append(item)
+
+    for (block_id, label), group in buckets.items():
+        if len(group) == 1:
+            merged.extend(group)
+            continue
+        start = min(int(item["start"]) for item in group)
+        end = max(int(item["end"]) for item in group)
+        if end - start > AI_ANNOTATE_QUOTE_MAX_CHARS or _overlaps(start, end, existing):
+            merged.extend(group)
+            continue
+        merged.append(
+            {
+                "start": start,
+                "end": end,
+                "text": text[start:end],
+                "label": label,
+                "blockId": block_id,
+            }
+        )
+
+    merged.sort(key=lambda item: (item["start"], item["end"]))
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # 对外入口
 # ---------------------------------------------------------------------------
@@ -740,7 +838,11 @@ async def annotate_file(file_id: str, text: str) -> dict[str, Any]:
     block_texts = {block["id"]: block["text"] for block in candidates}
     examples = collect_examples(labels, exclude_file_id=file_id)
     occupied: list[tuple[int, int]] = _existing_spans(file_id)
+    existing_ranges = list(occupied)
     batches = _batch_blocks(candidates)
+    grouped_ids = {
+        str(candidate["id"]) for candidate in candidates if candidate.get("grouped")
+    }
 
     suggestions: list[dict[str, Any]] = []
     quote_cursor: dict[str, int] = {}
@@ -803,6 +905,9 @@ async def annotate_file(file_id: str, text: str) -> dict[str, Any]:
                 break
 
     suggestions.sort(key=lambda item: (item["start"], item["end"]))
+    suggestions = _merge_grouped_suggestions(
+        suggestions, grouped_ids, text, existing_ranges
+    )
     return {
         "suggestions": suggestions,
         "stats": {

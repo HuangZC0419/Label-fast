@@ -542,7 +542,7 @@ class FewShotTests(AiAnnotateTestBase):
     def test_long_example_is_truncated(self) -> None:
         project = self._project()
         source = self._file(project["id"], "超长标注.pdf")
-        long_text = "试样应" + "在恒温恒湿箱中静置" * 40
+        long_text = "试样应" + "在恒温恒湿箱中静置" * 80
         storage.save_annotations(
             source["id"],
             {
@@ -624,6 +624,42 @@ class BatchingTests(AiAnnotateTestBase):
         self.assertEqual(result["stats"]["accepted"], 2)
         self.assertEqual(result["stats"]["batches"], 1)
         self.assertEqual(len(fake.requests), 1)
+
+    def test_list_items_are_grouped_as_one_candidate(self) -> None:
+        blocks = [
+            {
+                "id": "b0001",
+                "type": "paragraph",
+                "sectionTitle": "10 试验报告",
+                "text": "试验报告一般包括下列内容：",
+            },
+            {
+                "id": "b0002",
+                "type": "paragraph",
+                "sectionTitle": "10 试验报告",
+                "text": "a）试验项目名称和执行标准号；",
+            },
+            {
+                "id": "b0003",
+                "type": "paragraph",
+                "sectionTitle": "10 试验报告",
+                "text": "b）试验人员、试验时间和地点；",
+            },
+            {
+                "id": "b0004",
+                "type": "paragraph",
+                "sectionTitle": "10 试验报告",
+                "text": "c）试验结果。",
+            },
+        ]
+
+        candidates = ai._candidate_blocks(blocks)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["id"], "b0001")
+        self.assertTrue(candidates[0]["grouped"])
+        self.assertIn("a）试验项目名称", candidates[0]["text"])
+        self.assertIn("c）试验结果", candidates[0]["text"])
 
     def test_front_matter_blocks_are_not_sent_to_model(self) -> None:
         blocks = [
