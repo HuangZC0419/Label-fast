@@ -15,6 +15,44 @@ def test_extract_common_caption() -> None:
     assert extract_caption(_lines("表2 A-A方向D的减小值")) == "表2 A-A方向D的减小值"
 
 
+def test_extract_title_detected_before_number() -> None:
+    # 小字号标题被 OCR 拆成两块，且编号框的 y 坐标略低时，标题会排在编号前。
+    lines = [
+        {"text": "150", "score": 0.99, "top": 92.5, "left": 484.0},
+        {"text": "495", "score": 0.99, "top": 184.0, "left": 253.0},
+        {"text": "R170", "score": 0.99, "top": 451.5, "left": 391.0},
+        {"text": "150", "score": 0.99, "top": 663.5, "left": 555.0},
+        {"text": "弧度较大时的弧长注法", "score": 0.999, "top": 757.0, "left": 309.0},
+        {"text": "图8", "score": 0.873, "top": 758.0, "left": 190.0},
+    ]
+    assert extract_caption(lines) == "图8 弧度较大时的弧长注法"
+
+
+def test_append_wrapped_caption_continuation() -> None:
+    # 图14 的标题在版面里换行：编号 + 第一行 + 第二行。
+    lines = [
+        {"text": "图14", "score": 0.999, "top": 532.5, "left": 228.0},
+        {"text": "对称机件的尺寸线只画一个", "score": 0.999, "top": 533.0, "left": 318.0},
+        {"text": "箭头的注法（一）", "score": 0.996, "top": 574.5, "left": 344.0},
+        {"text": "这是下面的正文说明", "score": 0.99, "top": 620.0, "left": 100.0},
+    ]
+    assert (
+        extract_caption(lines)
+        == "图14 对称机件的尺寸线只画一个箭头的注法(一)"
+    )
+
+
+def test_do_not_take_dimension_or_header_as_preceding_title() -> None:
+    assert extract_caption(_lines("150", "图8")) == "图8"
+    assert extract_caption(_lines("名称", "表2")) == "表2"
+    # 不同水平线上的正文，不能被当作标题合并。
+    lines = [
+        {"text": "这是上方正文说明", "score": 0.99, "top": 300.0, "left": 100.0},
+        {"text": "图8", "score": 0.99, "top": 760.0, "left": 190.0},
+    ]
+    assert extract_caption(lines) == "图8"
+
+
 def test_extract_attached_caption_without_separator() -> None:
     # 中文规范里最常见的紧凑写法：编号后直接接标题。
     assert extract_caption(_lines("图1单元面积示例")) == "图1 单元面积示例"
