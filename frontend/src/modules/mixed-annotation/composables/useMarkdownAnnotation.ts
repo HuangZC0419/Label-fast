@@ -85,6 +85,20 @@ export interface PendingMarkdownRelation {
   toId: number
 }
 
+/**
+ * AI 建议批量写入的入参。
+ *
+ * 与 `AnnotationSpan` 的区别：这里没有 id/text —— id 由本层分配，
+ * text 一律从 canonical text 截取，避免后端返回的原文与当前文档不一致。
+ */
+export interface AiSpanInput {
+  start: number
+  end: number
+  label: string
+  /** 片段所属块 ID；为空表示不带块信息。 */
+  blockId?: string
+}
+
 interface AnnotationSnapshot {
   spans: AnnotationSpan[]
   relations: AnnotationRelation[]
@@ -119,6 +133,14 @@ interface HighlightRegistryLike {
 
 const MAX_HISTORY = 100
 const HIGHLIGHT_STYLE_ATTRIBUTE = 'data-lf-highlight-styles'
+
+/**
+ * AI 建议的长度下限/上限。
+ * 1 个字几乎都是噪声（标点、单字误判）；超过 500 字基本都是整段误判，
+ * 直接写进画布会把正文糊成一片底色，用户难以复核。
+ */
+const AI_SPAN_MIN_LENGTH = 2
+const AI_SPAN_MAX_LENGTH = 500
 
 export function useMarkdownAnnotation(options: UseMarkdownAnnotationOptions) {
   const root = shallowRef<HTMLElement | null>(null)
@@ -506,6 +528,78 @@ export function useMarkdownAnnotation(options: UseMarkdownAnnotationOptions) {
     clearBrowserSelection()
     syncHighlights()
     return true
+  }
+
+  /**
+   * 批量写入 AI 建议的标注区间，返回实际新增条数。
+   *
+   * 设计要点：
+   * - 全部校验先做完再落数据，避免“写了一半才发现越界”；
+   * - 整批只入栈一次历史，撤销时回到分析前的状态，而不是逐条撤销；
+   * - 与已有 span 重叠（含完全重复）一律跳过：AI 的职责是“补漏”，
+   *   不允许覆盖或拆分用户已经手工标注好的区间；
+   * - 建议之间重叠时保留先到的一条（入参已按 start 排序），保证结果稳定。
+   */
+  function addAiSpans(items: AiSpanInput[]): number {
+    const map = textMap.value
+    if (!map || !Array.isArray(items) || items.length === 0) return 0
+
+    const knownLabels = new Set(options.labels())
+    // 已占用区间：既包含已有标注，也包含本次已接受的建议。
+    const taken = spans.value.map((span) => ({ start: span.start, end: span.end }))
+    const accepted: AnnotationSpan[] = []
+
+    // 按起点（再按终点）排序：id 分配顺序稳定，撤销/对照时更容易定位。
+    const ordered = [...items].sort(
+      (left, right) =>
+        Number(left?.start) - Number(right?.start) ||
+        Number(left?.end) - Number(right?.end),
+    )
+
+    for (const item of ordered) {
+      const rawStart = Number(item?.start)
+      const rawEnd = Number(item?.end)
+      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue
+
+      const start = Math.floor(rawStart)
+      const end = Math.floor(rawEnd)
+      // 偏移必须落在当前 canonical text 内：文档被编辑后，旧建议整体失效。
+      if (start < 0 || end > map.text.length) continue
+      const length = end - start
+      if (length < AI_SPAN_MIN_LENGTH || length > AI_SPAN_MAX_LENGTH) continue
+
+      const label = typeof item?.label === 'string' ? item.label.trim() : ''
+      if (!label || !knownLabels.has(label)) continue
+
+      if (taken.some((range) => start < range.end && end > range.start)) continue
+
+      const span: AnnotationSpan = {
+        id: 0,
+        start,
+        end,
+        label,
+        // 一律从 canonical text 截取，保证画布高亮范围与保存内容严格一致。
+        text: map.text.slice(start, end),
+      }
+      const blockId = typeof item?.blockId === 'string' ? item.blockId.trim() : ''
+      if (blockId) span.blockId = blockId
+
+      accepted.push(span)
+      taken.push({ start, end })
+    }
+
+    if (accepted.length === 0) return 0
+
+    pushHistory()
+    let next = nextId.value
+    for (const span of accepted) {
+      span.id = next
+      next += 1
+    }
+    nextId.value = next
+    spans.value = [...spans.value, ...accepted]
+    syncHighlights()
+    return accepted.length
   }
 
   function applyRelation(type: string): boolean {
@@ -994,6 +1088,8 @@ export function useMarkdownAnnotation(options: UseMarkdownAnnotationOptions) {
     findSpanAtOffset,
     setPendingSelectionFromRange,
     applyLabel,
+    /** AI 辅助标注：批量写入建议区间（父组件通过画布引用调用）。 */
+    addAiSpans,
     applyRelation,
     selectSpanAtPoint,
     selectSpanById,

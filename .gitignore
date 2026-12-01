@@ -41,3 +41,6 @@ model_annotation/output/
 
 # 本地标准资料（体积大，不入库）
 国标收集/
+
+# DeepSeek API Key（本地凭据，不入库）
+API.txt

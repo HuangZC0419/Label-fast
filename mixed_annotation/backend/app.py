@@ -19,7 +19,16 @@ from config import (
     OCR_WORKER_URL,
 )
 from errors import ServiceError
-from routes import annotations, export, figures, files, labels, projects, stats
+from routes import (
+    ai,
+    annotations,
+    export,
+    figures,
+    files,
+    labels,
+    projects,
+    stats,
+)
 from services import conversion_service, queue_service
 from storage import (
     cleanup_stale_uploads,
@@ -160,6 +169,9 @@ app.include_router(export.router)
 # 全局统计：固定在其它路由之后、前端兜底路由之前注册，
 # 保证 /api/stats/* 不会被下面的 {full_path:path} 吞掉。
 app.include_router(stats.router)
+# AI 辅助标注：同样必须早于 {full_path:path} 兜底路由注册，
+# 否则 POST /api/files/{id}/ai-annotate 会被前端静态路由截走。
+app.include_router(ai.router)
 
 
 @app.get("/api/health", tags=["health"])

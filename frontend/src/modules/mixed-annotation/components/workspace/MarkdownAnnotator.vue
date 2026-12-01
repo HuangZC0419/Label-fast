@@ -1155,6 +1155,8 @@ defineExpose({
   getCanonicalText: () => annotation.canonicalText.value,
   hasAnnotations: () => annotation.hasAnnotations.value,
   clearAnnotations: annotation.clearAnnotations,
+  /** AI 辅助标注：批量写入建议区间，返回实际新增条数。 */
+  addAiSpans: annotation.addAiSpans,
   refreshLayout,
   getScrollInfo,
   scrollToPosition,

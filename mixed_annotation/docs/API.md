@@ -17,6 +17,7 @@
 | POST | `/api/projects/{pid}/labels/restore` | 把被引用但字典缺失的标签补回字典 |
 | GET | `/api/labels/catalog?exclude={pid}` | 跨项目汇总实体标签：`{label, project_count, usage_count}`，供导入标签弹窗 |
 | GET | `/api/stats/annotation-summary` | 全局标注统计：`{projects, documents, knowledge, figures, entries}` |
+| POST | `/api/files/{fid}/ai-annotate` | AI 辅助标注：body `{text}`，返回 `{suggestions, stats, elapsed_ms, model}`；只读不落盘 |
 | POST | `/api/projects/{pid}/split` | 按文件序号区间拆成多个新项目（文件移动，源项目保留） |
 | DELETE | `/api/projects/{pid}` | 删除项目及其数据 |
 | GET | `/api/projects/{pid}/export-zip` | 导出 ZIP：原始文件 + Markdown + 图表资产 + `annotations.jsonl` + `graph.jsonl` |

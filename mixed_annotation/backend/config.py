@@ -10,6 +10,9 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parent
+# 仓库根目录 = mixed_annotation/backend 的上两级。仅用于定位本地凭据等
+# 非运行数据文件，不参与任何业务路径解析。
+REPO_ROOT = PROJECT_ROOT.parent
 
 DATA_DIR = Path(
     os.getenv("BACKEND_DATA_DIR", str(BASE_DIR / "data"))
@@ -66,3 +69,94 @@ ALLOWED_UPLOADS: dict[str, tuple[str, str]] = {
 
 # 原始文件写入时使用的统一文件名后缀（实际扩展名取自白名单）。
 SOURCE_STEM = "source"
+
+
+# ---------------------------------------------------------------------------
+# AI 辅助标注（DeepSeek）
+# ---------------------------------------------------------------------------
+#
+# 凭据来源优先级：环境变量 ``DEEPSEEK_API_KEY`` > 仓库根目录 ``API.txt`` 首行。
+# API.txt 是纯本地凭据文件（已写入 .gitignore），因此路径由「backend 的上两级」
+# 推导，而不是放在 DATA_DIR 下——它是配置而不是运行数据，备份/迁移数据目录时
+# 不应该被一起搬走。
+#
+# 安全约束：key 只允许出现在 HTTP 请求头中。本模块不提供任何打印/格式化 key
+# 的接口；``get_deepseek_api_key`` 只返回内存字符串，由调用方负责脱敏后再进
+# 日志或异常 message。
+
+API_KEY_FILE = Path(
+    os.getenv("DEEPSEEK_API_KEY_FILE", str(REPO_ROOT / "API.txt"))
+).expanduser().resolve()
+
+DEEPSEEK_API_URL = os.getenv(
+    "DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions"
+)
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+# 单次 DeepSeek 请求超时（秒）；大文本整批复核可能需要几十秒。
+DEEPSEEK_TIMEOUT = float(os.getenv("DEEPSEEK_TIMEOUT_SECONDS", "120"))
+DEEPSEEK_CONNECT_TIMEOUT = float(
+    os.getenv("DEEPSEEK_CONNECT_TIMEOUT_SECONDS", "10")
+)
+DEEPSEEK_TEMPERATURE = float(os.getenv("DEEPSEEK_TEMPERATURE", "0.1"))
+DEEPSEEK_MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "4000"))
+
+# 单次请求文本上限，与 schemas.AiAnnotateInput 共用，避免两处各写一个数字。
+AI_ANNOTATE_MAX_TEXT_CHARS = int(
+    os.getenv("AI_ANNOTATE_MAX_TEXT_CHARS", "200000")
+)
+# 对外返回的建议条数上限（前端一次性预览，过多既慢也没人看）。
+AI_ANNOTATE_MAX_SUGGESTIONS = int(
+    os.getenv("AI_ANNOTATE_MAX_SUGGESTIONS", "120")
+)
+# 分批策略：单批字符总数 / 块数上限。串行调用，避免一次性超时。
+AI_ANNOTATE_BATCH_MAX_CHARS = int(
+    os.getenv("AI_ANNOTATE_BATCH_MAX_CHARS", "7000")
+)
+AI_ANNOTATE_BATCH_MAX_BLOCKS = int(
+    os.getenv("AI_ANNOTATE_BATCH_MAX_BLOCKS", "25")
+)
+# 单批最多接受的模型建议条数（写进 prompt，也用于截断模型超额输出）。
+AI_ANNOTATE_BATCH_MAX_SUGGESTIONS = 40
+# 单个块送模型时的字符上限；超长段落截断，避免一块吃掉整批预算。
+AI_ANNOTATE_BLOCK_MAX_CHARS = int(
+    os.getenv("AI_ANNOTATE_BLOCK_MAX_CHARS", "2000")
+)
+# 建议片段（quote）长度下限/上限：太短的片段没有标注价值，太长会跨句。
+AI_ANNOTATE_QUOTE_MIN_CHARS = 5
+AI_ANNOTATE_QUOTE_MAX_CHARS = 240
+# few-shot 示例：每个标签最多取几条、每条截断多少字。
+AI_ANNOTATE_FEWSHOT_MAX_PER_LABEL = 3
+AI_ANNOTATE_FEWSHOT_MAX_CHARS = 180
+# 收集示例时最多扫描多少个已标注文件（避免大项目把请求拖成分钟级）。
+AI_ANNOTATE_FEWSHOT_MAX_FILES = int(
+    os.getenv("AI_ANNOTATE_FEWSHOT_MAX_FILES", "200")
+)
+
+
+def read_api_key_file() -> str:
+    """读取 ``API.txt`` 首行（只读一行并 strip）。
+
+    任何 IO / 编码 / 权限问题都按「未配置」处理并返回空串：读取本地凭据失败
+    不应该让整个请求 500，上层会据此返回 503 中文提示。
+    """
+
+    try:
+        # utf-8-sig：兼容 Windows 记事本保存时可能写入的 BOM。
+        with API_KEY_FILE.open("r", encoding="utf-8-sig") as handle:
+            line = handle.readline()
+    except (OSError, UnicodeError):
+        return ""
+    return line.strip()
+
+
+def get_deepseek_api_key() -> str:
+    """返回 DeepSeek API Key：环境变量优先，其次仓库根目录 API.txt 首行。
+
+    每次调用都重新读取（而不是模块加载时缓存一次），这样运行期替换凭据
+    不需要重启服务，测试也能安全地把读取源指到临时文件。
+    """
+
+    env_value = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if env_value:
+        return env_value
+    return read_api_key_file()

@@ -11,7 +11,10 @@ import type {
   MixedFile,
   Project,
 } from '../../types'
-import type { AnnotationPayload } from '../../composables/useMarkdownAnnotation'
+import type {
+  AiSpanInput,
+  AnnotationPayload,
+} from '../../composables/useMarkdownAnnotation'
 import {
   ApiError,
   apiFetch,
@@ -25,6 +28,7 @@ import { normalizeBlocks } from '../../utils/blocks'
 import { looksLikeGarbledMarkdown } from '../../utils/textQuality'
 import { figureKindLabel } from '../../utils/figureKind'
 import { mapScrollTop, type ScrollInfo } from '../../utils/scrollSync'
+import AiAnnotateDialog from './AiAnnotateDialog.vue'
 import FigureDialog from './FigureDialog.vue'
 import MarkdownAnnotator from './MarkdownAnnotator.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
@@ -47,6 +51,8 @@ interface AnnotatorApi {
   getCanonicalText: () => string
   hasAnnotations: () => boolean
   clearAnnotations: () => void
+  /** AI 辅助标注：批量写入建议区间，返回实际新增条数。 */
+  addAiSpans: (items: AiSpanInput[]) => number
   refreshLayout: () => Promise<void>
   /** 按页对齐所需的滚动信息（页首锚点 + 当前偏移）。 */
   getScrollInfo: (pageCount?: number) => ScrollInfo | null
@@ -224,6 +230,71 @@ const annotationBarVisible = computed(
 )
 
 /* ============================================================
+   AI 辅助标注
+   ============================================================ */
+
+/**
+ * 弹窗开关与输入快照。
+ *
+ * 打开时把当时的 canonical text 拷一份：AI 请求可能耗时数十秒，
+ * 期间用户仍可能切换文件或进入编辑模式；快照保证“分析的是哪份文本”
+ * 与“建议被写回哪份文档”一致，也避免模板里每次渲染都去调用画布方法。
+ */
+const aiOpen = ref(false)
+const aiText = ref('')
+
+/**
+ * 不可用原因（空串 = 可用）。
+ *
+ * AI 建议最终写成实体标注，因此必须同时满足：
+ * 有文件、转换完成、文档就绪、项目配置了标签、处于文本标注模式。
+ * 用「原因」而不是布尔值，是为了让禁用按钮的 title 直接告诉用户怎么才能用。
+ */
+const aiDisabledReason = computed(() => {
+  if (!props.file) return '请先在左侧选择一个文件'
+  if (mode.value !== 'annotate') return '切换到文本标注模式后可用'
+  if (!completed.value) return '文件转换完成后可用'
+  if (!documentReady.value) return '文档仍在加载，请稍候'
+  if (props.labels.length === 0) return '当前项目还没有实体标签，请先在左侧字典中添加'
+  return ''
+})
+
+const aiDisabled = computed(() => aiDisabledReason.value !== '')
+
+const aiTitle = computed(
+  () =>
+    aiDisabledReason.value ||
+    'AI 分析当前文本，给出规范/要求/参数类建议；勾选复核后才写入标注',
+)
+
+function openAiAnnotate(): void {
+  if (aiDisabled.value) return
+  aiText.value = annotatorRef.value?.getCanonicalText() ?? ''
+  aiOpen.value = true
+}
+
+function closeAiAnnotate(): void {
+  aiOpen.value = false
+}
+
+/**
+ * 应用 AI 建议。
+ *
+ * 写入数量由画布返回：与已有标注/建议内部重叠的条目会被跳过，
+ * 因此 0 条时要明确告知原因，而不是让用户以为按钮没生效。
+ * 自动保存由画布 spans 变更 → handleAnnotationChange 的既有链路触发。
+ */
+function handleAiApply(items: AiSpanInput[]): void {
+  const added = annotatorRef.value?.addAiSpans(items) ?? 0
+  aiOpen.value = false
+  if (added > 0) {
+    showSavedNotice(`AI 已添加 ${added} 条标注，请复核`)
+    return
+  }
+  showSavedNotice('AI 建议与已有标注重叠，未新增标注，请手动处理')
+}
+
+/* ============================================================
    同步滚动（Markdown ↔ PDF）
    ============================================================ */
 
@@ -390,6 +461,9 @@ function resetDocumentState(): void {
   figureDialog.value = null
   figureSubmitting.value = false
   figureError.value = ''
+  // 切换文件时关闭 AI 弹窗：建议偏移属于上一份文档，不能带到新文档上。
+  aiOpen.value = false
+  aiText.value = ''
   loadError.value = ''
   loadWarning.value = ''
   actionError.value = ''
@@ -1469,6 +1543,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     event.defaultPrevented ||
     !documentReady.value ||
     figureDialog.value ||
+    aiOpen.value ||
     editConsentOpen.value
   ) {
     return
@@ -1587,6 +1662,8 @@ onBeforeUnmount(() => {
   clearSavedNoticeTimer()
   clearSyncAlignTimer()
   clearAutoSaveTimers()
+  // 卸载时关闭 AI 弹窗，避免 Teleport 到 body 的遮罩残留。
+  aiOpen.value = false
   // 卸载前尝试把未落盘的变更写完；请求异步进行，不阻塞卸载。
   void flushAutoSave()
   mediaQuery?.removeEventListener('change', handleMediaChange)
@@ -1662,6 +1739,33 @@ defineExpose({
             >
               <span class="mw-control-dot" aria-hidden="true" />
               按页对齐
+            </button>
+            <!--
+              AI 辅助标注：与标注工具条同一视觉区（控件组最右，正对下方工具条的标签名开关），
+              只做“分析 + 复核”，写入仍走画布的标注数据链路。
+            -->
+            <button
+              type="button"
+              class="mw-control mw-control--ai"
+              :disabled="aiDisabled"
+              :title="aiTitle"
+              @click="openAiAnnotate"
+            >
+              <svg
+                class="mw-ai-icon"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.15"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M6.4 1.8l1.15 3.05L10.6 6l-3.05 1.15L6.4 10.2 5.25 7.15 2.2 6l3.05-1.15z" />
+                <path d="M11.6 9.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
+              </svg>
+              AI 辅助标注
             </button>
           </div>
         </div>
@@ -1884,6 +1988,20 @@ defineExpose({
         />
       </aside>
     </div>
+
+    <!--
+      AI 辅助标注弹窗：只在有文件时挂载；v-if 保证每次打开都是干净状态，
+      运行态在弹窗内部独占，不与图表/重新 OCR 弹窗共用状态。
+    -->
+    <AiAnnotateDialog
+      v-if="file"
+      :open="aiOpen"
+      :file-id="file.id"
+      :labels="labels"
+      :text="aiText"
+      @close="closeAiAnnotate"
+      @apply="handleAiApply"
+    />
 
     <FigureDialog
       v-if="figureDialog && file"
@@ -2131,6 +2249,35 @@ defineExpose({
 
 .mw-control.is-toggle-active .mw-control-dot {
   background: var(--mw-signal);
+}
+
+/* ------------------------------------------------------------
+   AI 辅助标注按钮
+   ------------------------------------------------------------ */
+/*
+ * 沿用 .mw-control 的尺寸与边框，只加一枚 sparkle 图标做“这是 AI 能力”的标识，
+ * 不引入新的按钮形态，避免模块头出现第三种控件风格。
+ */
+.mw-control--ai .mw-ai-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  color: var(--mw-signal);
+  transition: transform 220ms var(--mw-ease);
+}
+
+.mw-control--ai:hover:not(:disabled) {
+  border-color: rgba(228, 87, 46, 0.34);
+  color: var(--mw-signal-ink);
+}
+
+.mw-control--ai:hover:not(:disabled) .mw-ai-icon {
+  transform: rotate(-8deg) scale(1.06);
+}
+
+/* 禁用态下图标必须一起变灰，否则会被误读成“可点”。 */
+.mw-control--ai:disabled .mw-ai-icon {
+  color: var(--mw-ink-4);
 }
 
 .mw-tool {

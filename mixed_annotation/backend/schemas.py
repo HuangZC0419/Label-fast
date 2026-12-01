@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from config import MAX_DPI, MAX_MARKDOWN_BYTES, MIN_DPI
+from config import AI_ANNOTATE_MAX_TEXT_CHARS, MAX_DPI, MAX_MARKDOWN_BYTES, MIN_DPI
 from utils import normalize_string_list
 
 
@@ -178,6 +178,25 @@ class MarkdownUpdate(BaseModel):
     def validate_size(cls, value: str) -> str:
         if len(value.encode("utf-8")) > MAX_MARKDOWN_BYTES:
             raise ValueError("Markdown 内容过大")
+        return value
+
+
+class AiAnnotateInput(BaseModel):
+    """AI 辅助标注请求体：只提交前端当前展示的 canonical text。
+
+    偏移校验在前端完成，这里只保证长度落在契约区间（1–200000 字符）：
+    空文本没有可标内容，超长文本会撑爆 prompt 预算与 DeepSeek 上下文，
+    因此都在入口处以 422 拦下，服务层可以假定 text 非空且长度可控。
+    """
+
+    text: str = Field(min_length=1, max_length=AI_ANNOTATE_MAX_TEXT_CHARS)
+
+    @field_validator("text")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        # 只由空白组成的文本同样没有标注价值，按空文本处理。
+        if not value.strip():
+            raise ValueError("待标注文本不能为空")
         return value
 
 

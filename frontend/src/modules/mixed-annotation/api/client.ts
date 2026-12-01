@@ -166,6 +166,129 @@ export async function fetchBlocks(fileId: string): Promise<BlocksPayload> {
 }
 
 /* ============================================================
+   AI 辅助标注（分析当前 canonical 文本，返回待复核的建议区间）
+   ============================================================ */
+
+/**
+ * 单条 AI 建议。
+ *
+ * 偏移量以 canonical text（画布渲染后测得的纯文本）为基准，与手动标注一致，
+ * 因此前端可以直接交给 `addAiSpans` 写入标注，不需要再做坐标换算。
+ */
+export interface AiAnnotationSuggestion {
+  start: number
+  end: number
+  /** 建议片段原文；用于弹窗展示，画布上的 text 仍由 canonical text 截取。 */
+  text: string
+  label: string
+  /** 该片段所属块 ID；后端未给出时省略。 */
+  blockId?: string
+}
+
+/** 后端统计信息（仅用于展示，字段缺失时按 0 处理）。 */
+export interface AiAnnotateStats {
+  /** 本次分析携带的标签数量。 */
+  labels: number
+  /** 参与分析的文本块数量。 */
+  blocks: number
+  /** 调用模型的批次数。 */
+  batches: number
+  /** 模型返回的原始建议数。 */
+  raw: number
+  /** 通过校验的建议数。 */
+  accepted: number
+  /** 因与已有标注重叠被丢弃的数量。 */
+  skipped_overlap: number
+}
+
+/** `POST /api/files/{file_id}/ai-annotate` 的响应。 */
+export interface AiAnnotateResponse {
+  suggestions: AiAnnotationSuggestion[]
+  stats?: AiAnnotateStats
+  /** 服务端耗时（毫秒）。 */
+  elapsed_ms?: number
+  /** 本次使用的模型名。 */
+  model?: string
+}
+
+function toAiCount(value: unknown): number {
+  const num = Number(value)
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0
+}
+
+/**
+ * 归一化单条建议。
+ *
+ * 前端再做一次校验的原因：该接口由后端并行开发，字段类型或取值范围仍可能漂移；
+ * 建议属于“可丢弃”的数据（丢弃后用户手动标注即可），绝不能因为一条脏数据打崩弹窗。
+ */
+function normalizeAiSuggestion(value: unknown): AiAnnotationSuggestion | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const start = Math.floor(Number(record.start))
+  const end = Math.floor(Number(record.end))
+  const label = typeof record.label === 'string' ? record.label.trim() : ''
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null
+  if (start < 0 || end <= start || !label) return null
+
+  const suggestion: AiAnnotationSuggestion = {
+    start,
+    end,
+    text: typeof record.text === 'string' ? record.text : '',
+    label,
+  }
+  const blockId = typeof record.blockId === 'string' ? record.blockId.trim() : ''
+  if (blockId) suggestion.blockId = blockId
+  return suggestion
+}
+
+function normalizeAiStats(value: unknown): AiAnnotateStats | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  return {
+    labels: toAiCount(record.labels),
+    blocks: toAiCount(record.blocks),
+    batches: toAiCount(record.batches),
+    raw: toAiCount(record.raw),
+    accepted: toAiCount(record.accepted),
+    skipped_overlap: toAiCount(record.skipped_overlap),
+  }
+}
+
+/**
+ * 让后端分析当前文本，返回待人工复核的建议区间。
+ *
+ * 该请求可能耗时数十秒，调用方必须自行维护 loading 态；
+ * 失败时抛出 ApiError，`message` 已是可展示的中文文案（后端 detail 原文）。
+ */
+export async function aiAnnotate(
+  fileId: string,
+  text: string,
+): Promise<AiAnnotateResponse> {
+  const payload = await apiFetch<Record<string, unknown>>(
+    `/api/files/${encodeURIComponent(fileId)}/ai-annotate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    },
+  )
+
+  const rawSuggestions = Array.isArray(payload?.suggestions) ? payload.suggestions : []
+  const suggestions = rawSuggestions
+    .map(normalizeAiSuggestion)
+    .filter((item): item is AiAnnotationSuggestion => item !== null)
+
+  const elapsed = Number(payload?.elapsed_ms)
+  return {
+    suggestions,
+    stats: normalizeAiStats(payload?.stats),
+    elapsed_ms: Number.isFinite(elapsed) && elapsed >= 0 ? Math.round(elapsed) : undefined,
+    model: typeof payload?.model === 'string' ? payload.model.trim() : undefined,
+  }
+}
+
+/* ============================================================
    全局标注统计（左上角信息条）
    ============================================================ */
 
