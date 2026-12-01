@@ -53,6 +53,8 @@ interface AnnotatorApi {
   clearAnnotations: () => void
   /** AI 辅助标注：批量写入建议区间，返回实际新增条数。 */
   addAiSpans: (items: AiSpanInput[]) => number
+  /** AI 应用后强制显示标签名（用户可能停在“隐藏”模式）。 */
+  revealSpanLabels: () => void
   refreshLayout: () => Promise<void>
   /** 按页对齐所需的滚动信息（页首锚点 + 当前偏移）。 */
   getScrollInfo: (pageCount?: number) => ScrollInfo | null
@@ -285,7 +287,11 @@ function closeAiAnnotate(): void {
  * 自动保存由画布 spans 变更 → handleAnnotationChange 的既有链路触发。
  */
 function handleAiApply(items: AiSpanInput[]): void {
-  const added = annotatorRef.value?.addAiSpans(items) ?? 0
+  const annotator = annotatorRef.value
+  // AI 结果需要人工复核：即使用户之前把标签名切到「隐藏」，也先恢复显示，
+  // 否则新增的大量标注只有底色，无法逐一核对标签与文本。
+  annotator?.revealSpanLabels()
+  const added = annotator?.addAiSpans(items) ?? 0
   aiOpen.value = false
   if (added > 0) {
     showSavedNotice(`AI 已添加 ${added} 条标注，请复核`)

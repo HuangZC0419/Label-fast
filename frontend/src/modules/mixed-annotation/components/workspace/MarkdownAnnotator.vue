@@ -1157,6 +1157,8 @@ defineExpose({
   clearAnnotations: annotation.clearAnnotations,
   /** AI 辅助标注：批量写入建议区间，返回实际新增条数。 */
   addAiSpans: annotation.addAiSpans,
+  /** AI 应用后强制显示标签名，避免用户停在「隐藏」模式看不到新增标注。 */
+  revealSpanLabels: () => setSpanLabelMode('all'),
   refreshLayout,
   getScrollInfo,
   scrollToPosition,
