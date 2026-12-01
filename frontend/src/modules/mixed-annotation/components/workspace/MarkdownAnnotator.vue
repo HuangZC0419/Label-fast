@@ -118,6 +118,8 @@ const emit = defineEmits<{
   change: []
   /** 请求打开项目级快捷键设置弹窗（由父级透传到视图层）。 */
   'edit-shortcuts': []
+  /** 请求打开 AI 辅助标注弹窗（按钮已移到画布头部「尚未标注」旁边）。 */
+  'ai-annotate': []
 }>()
 
 const annotation = useMarkdownAnnotation({
@@ -1436,8 +1438,31 @@ defineExpose({
             <span class="paper-sep" aria-hidden="true">/</span>
             <span class="paper-meta">{{ canonicalText.length }} 字</span>
           </div>
-          <span v-if="hasAnnotations" class="paper-saved">已加载标注</span>
-          <span v-else class="paper-saved paper-saved--muted">尚未标注</span>
+          <div class="paper-head-actions">
+            <!--
+              AI 辅助标注入口：放在画布右上角「尚未标注/已加载标注」旁边，
+              和“这段正文”的上下文直接相邻；弹窗与写入仍由 MixedWorkspace 编排。
+            -->
+            <button
+              type="button"
+              class="paper-ai-btn"
+              :disabled="props.labels.length === 0"
+              :title="
+                props.labels.length === 0
+                  ? '当前项目还没有实体标签，请先在左侧字典中添加'
+                  : 'AI 分析当前文本，给出规范/要求/参数类建议；复核后才写入标注'
+              "
+              @click="emit('ai-annotate')"
+            >
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6.4 1.8l1.15 3.05L10.6 6l-3.05 1.15L6.4 10.2 5.25 7.15 2.2 6l3.05-1.15z" />
+                <path d="M11.6 9.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
+              </svg>
+              AI 辅助标注
+            </button>
+            <span v-if="hasAnnotations" class="paper-saved">已加载标注</span>
+            <span v-else class="paper-saved paper-saved--muted">尚未标注</span>
+          </div>
         </header>
 
         <div ref="stageRef" class="md-stage">
@@ -2267,6 +2292,55 @@ defineExpose({
 .paper-meta {
   letter-spacing: 0.05em;
   font-variant-numeric: tabular-nums;
+}
+
+/* 画布头部右侧：AI 入口 + 标注状态，窄容器时整体换行不挤压标题。 */
+.paper-head-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.paper-ai-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid rgba(228, 87, 46, 0.3);
+  border-radius: 6px;
+  background: var(--lf-signal-soft, #fbe8e1);
+  color: var(--lf-signal-ink, #8e2f14);
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 160ms var(--ease-out),
+    background-color 160ms var(--ease-out);
+}
+
+.paper-ai-btn:hover:not(:disabled) {
+  border-color: rgba(228, 87, 46, 0.55);
+  background: #f7ddd2;
+}
+
+.paper-ai-btn:disabled {
+  border-color: var(--lf-line);
+  background: var(--lf-sunken);
+  color: var(--lf-ink-4);
+  cursor: not-allowed;
+}
+
+.paper-ai-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(228, 87, 46, 0.25);
 }
 
 .paper-saved {

@@ -263,12 +263,6 @@ const aiDisabledReason = computed(() => {
 
 const aiDisabled = computed(() => aiDisabledReason.value !== '')
 
-const aiTitle = computed(
-  () =>
-    aiDisabledReason.value ||
-    'AI 分析当前文本，给出规范/要求/参数类建议；勾选复核后才写入标注',
-)
-
 function openAiAnnotate(): void {
   if (aiDisabled.value) return
   aiText.value = annotatorRef.value?.getCanonicalText() ?? ''
@@ -1746,33 +1740,6 @@ defineExpose({
               <span class="mw-control-dot" aria-hidden="true" />
               按页对齐
             </button>
-            <!--
-              AI 辅助标注：与标注工具条同一视觉区（控件组最右，正对下方工具条的标签名开关），
-              只做“分析 + 复核”，写入仍走画布的标注数据链路。
-            -->
-            <button
-              type="button"
-              class="mw-control mw-control--ai"
-              :disabled="aiDisabled"
-              :title="aiTitle"
-              @click="openAiAnnotate"
-            >
-              <svg
-                class="mw-ai-icon"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.15"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <path d="M6.4 1.8l1.15 3.05L10.6 6l-3.05 1.15L6.4 10.2 5.25 7.15 2.2 6l3.05-1.15z" />
-                <path d="M11.6 9.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
-              </svg>
-              AI 辅助标注
-            </button>
           </div>
         </div>
       </header>
@@ -1917,6 +1884,7 @@ defineExpose({
               :active="mode === 'annotate'"
               @scroll-state="handleMarkdownScroll"
               @change="handleAnnotationChange"
+              @ai-annotate="openAiAnnotate"
               @edit-shortcuts="emit('edit-shortcuts')"
             >
               <template #save-status>
@@ -2258,33 +2226,8 @@ defineExpose({
 }
 
 /* ------------------------------------------------------------
-   AI 辅助标注按钮
+   同步滚动 / 工具条
    ------------------------------------------------------------ */
-/*
- * 沿用 .mw-control 的尺寸与边框，只加一枚 sparkle 图标做“这是 AI 能力”的标识，
- * 不引入新的按钮形态，避免模块头出现第三种控件风格。
- */
-.mw-control--ai .mw-ai-icon {
-  width: 13px;
-  height: 13px;
-  flex: 0 0 auto;
-  color: var(--mw-signal);
-  transition: transform 220ms var(--mw-ease);
-}
-
-.mw-control--ai:hover:not(:disabled) {
-  border-color: rgba(228, 87, 46, 0.34);
-  color: var(--mw-signal-ink);
-}
-
-.mw-control--ai:hover:not(:disabled) .mw-ai-icon {
-  transform: rotate(-8deg) scale(1.06);
-}
-
-/* 禁用态下图标必须一起变灰，否则会被误读成“可点”。 */
-.mw-control--ai:disabled .mw-ai-icon {
-  color: var(--mw-ink-4);
-}
 
 .mw-tool {
   display: inline-flex;
