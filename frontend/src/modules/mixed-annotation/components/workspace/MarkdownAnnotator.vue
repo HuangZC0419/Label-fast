@@ -1430,41 +1430,45 @@ defineExpose({
       </section>
     </Teleport>
 
+    <!--
+      固定画布头部：与右侧 PDF 面板一样，不随 Markdown 滚动消失。
+      头部单独成框，位于滚动容器之外；正文仍在下面的 .md-paper 内滚动。
+    -->
+    <header class="paper-head paper-head--fixed">
+      <div class="paper-eyebrow">
+        <span>Rendered Markdown</span>
+        <span class="paper-sep" aria-hidden="true">/</span>
+        <span class="paper-meta">{{ canonicalText.length }} 字</span>
+      </div>
+      <div class="paper-head-actions">
+        <!--
+          AI 辅助标注入口：固定在画布右上角「尚未标注/已加载标注」旁边，
+          不随正文滚动；弹窗与写入仍由 MixedWorkspace 编排。
+        -->
+        <button
+          type="button"
+          class="paper-ai-btn"
+          :disabled="props.labels.length === 0"
+          :title="
+            props.labels.length === 0
+              ? '当前项目还没有实体标签，请先在左侧字典中添加'
+              : 'AI 分析当前文本，给出规范/要求/参数类建议；复核后才写入标注'
+          "
+          @click="emit('ai-annotate')"
+        >
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6.4 1.8l1.15 3.05L10.6 6l-3.05 1.15L6.4 10.2 5.25 7.15 2.2 6l3.05-1.15z" />
+            <path d="M11.6 9.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
+          </svg>
+          AI 辅助标注
+        </button>
+        <span v-if="hasAnnotations" class="paper-saved">已加载标注</span>
+        <span v-else class="paper-saved paper-saved--muted">尚未标注</span>
+      </div>
+    </header>
+
     <div ref="scrollRef" class="annotator-scroll" @scroll.passive="handleScroll">
       <article class="md-paper">
-        <header class="paper-head">
-          <div class="paper-eyebrow">
-            <span>Rendered Markdown</span>
-            <span class="paper-sep" aria-hidden="true">/</span>
-            <span class="paper-meta">{{ canonicalText.length }} 字</span>
-          </div>
-          <div class="paper-head-actions">
-            <!--
-              AI 辅助标注入口：放在画布右上角「尚未标注/已加载标注」旁边，
-              和“这段正文”的上下文直接相邻；弹窗与写入仍由 MixedWorkspace 编排。
-            -->
-            <button
-              type="button"
-              class="paper-ai-btn"
-              :disabled="props.labels.length === 0"
-              :title="
-                props.labels.length === 0
-                  ? '当前项目还没有实体标签，请先在左侧字典中添加'
-                  : 'AI 分析当前文本，给出规范/要求/参数类建议；复核后才写入标注'
-              "
-              @click="emit('ai-annotate')"
-            >
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6.4 1.8l1.15 3.05L10.6 6l-3.05 1.15L6.4 10.2 5.25 7.15 2.2 6l3.05-1.15z" />
-                <path d="M11.6 9.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
-              </svg>
-              AI 辅助标注
-            </button>
-            <span v-if="hasAnnotations" class="paper-saved">已加载标注</span>
-            <span v-else class="paper-saved paper-saved--muted">尚未标注</span>
-          </div>
-        </header>
-
         <div ref="stageRef" class="md-stage">
           <div
             ref="bodyRef"
@@ -2268,9 +2272,17 @@ defineExpose({
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-shrink: 0;
   gap: 12px;
-  padding: 15px clamp(20px, 3vw, 46px) 12px;
-  border-bottom: 1px solid var(--lf-line);
+  width: 100%;
+  max-width: 1280px;
+  margin: 0 auto 10px;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  border: 1px solid var(--lf-line);
+  border-radius: 12px;
+  background: var(--lf-raised);
+  box-shadow: 0 10px 24px -22px rgba(35, 29, 19, 0.45);
 }
 
 .paper-eyebrow {
