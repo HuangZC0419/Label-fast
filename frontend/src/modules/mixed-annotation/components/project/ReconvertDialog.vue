@@ -5,7 +5,7 @@ import type { ConversionOptions, ConversionParseMethod } from '../../types'
 /**
  * 「重新 OCR」参数弹窗。
  *
- * 针对单个文件重新识别：默认给出一组偏高的推荐值（300 DPI + 表格识别 + 自动解析），
+ * 针对单个文件重新识别：默认给出一组高精度推荐值（400 DPI + 表格/公式识别 + 强制 OCR），
  * 并在每个选项旁解释什么场景该调高、什么场景该关掉，避免用户盲调。
  * 提交由父组件执行，弹窗只维护草稿。
  */
@@ -46,13 +46,13 @@ const DPI_CHOICES: DpiChoice[] = [
   {
     value: 300,
     title: '高精度',
-    tag: '推荐',
     hint: '标准文档、扫描件、表格密集页的稳妥选择，耗时约增加 50%。',
   },
   {
     value: 400,
     title: '极高',
-    hint: '字号很小、尺寸标注密集或扫描质量差时使用；最慢，也更占内存。',
+    tag: '推荐',
+    hint: '默认推荐：字号很小、尺寸标注密集或扫描质量差时更稳；最慢，也更占内存。',
   },
 ]
 
@@ -67,13 +67,13 @@ const PARSE_CHOICES: ParseChoice[] = [
   {
     value: 'auto',
     title: '自动判断',
-    tag: '推荐',
     hint: '正常走 PDF 文本层；检测到文字层乱码时自动整页 OCR。',
   },
   {
     value: 'ocr',
     title: '强制 OCR',
-    hint: '每页转成图片再识别，最稳但慢 1–2 倍；数值/尺寸识别差、文字层不可靠时优先选它。',
+    tag: '推荐',
+    hint: '默认推荐：每页转成图片再识别，最稳但慢 1–2 倍；数值/尺寸识别差、文字层不可靠时优先选它。',
   },
   {
     value: 'txt',
@@ -82,12 +82,12 @@ const PARSE_CHOICES: ParseChoice[] = [
   },
 ]
 
-/** 推荐值：偏高但不过分，绝大多数标准文档一次就能识别好。 */
+/** 推荐值：高精度优先，尽量一次识别到位。 */
 const RECOMMENDED: ConversionOptions = {
   enable_table: true,
-  enable_formula: false,
-  dpi: 300,
-  parse_method: 'auto',
+  enable_formula: true,
+  dpi: 400,
+  parse_method: 'ocr',
 }
 
 const draft = ref<ConversionOptions>({ ...RECOMMENDED })
@@ -112,11 +112,16 @@ function chooseParse(value: ConversionParseMethod): void {
   draft.value.parse_method = value
 }
 
-function applyPreset(kind: 'recommended' | 'force'): void {
+function applyPreset(kind: 'recommended' | 'fast'): void {
   if (props.busy) return
   draft.value =
-    kind === 'force'
-      ? { ...RECOMMENDED, parse_method: 'ocr' }
+    kind === 'fast'
+      ? {
+          enable_table: true,
+          enable_formula: false,
+          dpi: 300,
+          parse_method: 'auto',
+        }
       : { ...RECOMMENDED }
 }
 
@@ -177,14 +182,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
           <div class="rc-recommend">
             <div class="rc-recommend-copy">
               <strong>已预填推荐的高精度配置</strong>
-              <p>300 DPI + 表格识别 + 自动解析，适合大多数标准文档；识别仍差时可再试「强制 OCR」。</p>
+              <p>400 DPI + 表格识别 + 公式识别 + 强制 OCR，优先保证识别质量；如果追求速度，可点「速度优先」。</p>
             </div>
             <div class="rc-recommend-actions">
               <button type="button" class="rc-mini-btn" :disabled="busy" @click="applyPreset('recommended')">
                 恢复推荐值
               </button>
-              <button type="button" class="rc-mini-btn rc-mini-btn--strong" :disabled="busy" @click="applyPreset('force')">
-                强制 OCR（最稳）
+              <button type="button" class="rc-mini-btn rc-mini-btn--strong" :disabled="busy" @click="applyPreset('fast')">
+                速度优先（300 DPI）
               </button>
             </div>
           </div>
