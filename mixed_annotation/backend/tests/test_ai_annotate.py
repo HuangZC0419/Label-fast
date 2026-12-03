@@ -52,8 +52,8 @@ def _blocks() -> list[dict]:
             "id": "b0001",
             "index": 0,
             "type": "heading",
-            "text": "1 试验方法",
-            "markdown": "# 1 试验方法",
+            "text": "试验方法",
+            "markdown": "# 试验方法",
             "start": 0,
             "end": 7,
         },
@@ -248,7 +248,7 @@ class SuggestionValidationTests(AiAnnotateTestBase):
                         },
                         {
                             "blockId": "b0003",
-                            "quote": "材料牌号应采用Q355B",
+                            "quote": BLOCK_TWO_TEXT,
                             "label": "材料要求",
                         },
                     ]
@@ -270,8 +270,8 @@ class SuggestionValidationTests(AiAnnotateTestBase):
                 "blockId": "b0002",
             },
         )
-        second_start = DOCUMENT_TEXT.index("材料牌号应采用Q355B")
-        second_end = second_start + len("材料牌号应采用Q355B")
+        second_start = DOCUMENT_TEXT.index(BLOCK_TWO_TEXT)
+        second_end = second_start + len(BLOCK_TWO_TEXT)
         self.assertEqual(suggestions[1]["start"], second_start)
         self.assertEqual(suggestions[1]["end"], second_end)
         # text 一律取 canonical 原文切片。
@@ -447,7 +447,7 @@ class OverlapAndDedupTests(AiAnnotateTestBase):
                 "paragraphs": [],
             },
         )
-        quote = "材料牌号应采用Q355B"
+        quote = BLOCK_TWO_TEXT
         fake = FakeDeepSeek(
             [
                 _annotations_payload(
@@ -471,7 +471,8 @@ class OverlapAndDedupTests(AiAnnotateTestBase):
         self.assertEqual(len(result["suggestions"]), 1)
         self.assertEqual(result["suggestions"][0]["text"], quote)
         self.assertEqual(result["stats"]["accepted"], 1)
-        self.assertEqual(result["stats"]["skipped_overlap"], 2)
+        self.assertEqual(result["stats"]["skipped_overlap"], 1)
+        self.assertEqual(result["stats"]["skipped_duplicate"], 1)
         # 已有人工标注没有被改动。
         self.assertEqual(len(storage.load_annotations(meta["id"])["spans"]), 1)
 
@@ -491,11 +492,35 @@ class OverlapAndDedupTests(AiAnnotateTestBase):
             ]
         )
 
-        result = self._annotate(fake, meta["id"], text=text)
+        with mock.patch.object(ai, "AI_ANNOTATE_GROUP_MIN_COVERAGE", 0.0), \
+             mock.patch.object(ai, "AI_ANNOTATE_GROUP_MIN_CHARS", 1):
+            result = self._annotate(fake, meta["id"], text=text)
 
         self.assertEqual(len(result["suggestions"]), 2)
         starts = [item["start"] for item in result["suggestions"]]
         self.assertEqual(starts, [text.index(repeated), text.rindex(repeated)])
+
+    def test_incomplete_fragment_is_dropped(self) -> None:
+        _, meta = self._ready_file()
+        # 候选块是完整的两句，模型只截取前半句：覆盖率不足，直接丢弃。
+        fake = FakeDeepSeek(
+            [
+                _annotations_payload(
+                    [
+                        {
+                            "blockId": "b0003",
+                            "quote": "材料牌号应采用Q355B",
+                            "label": "材料要求",
+                        }
+                    ]
+                )
+            ]
+        )
+
+        result = self._annotate(fake, meta["id"])
+
+        self.assertEqual(result["suggestions"], [])
+        self.assertEqual(result["stats"]["skipped_incomplete"], 1)
 
 
 class FewShotTests(AiAnnotateTestBase):
@@ -686,6 +711,70 @@ class BatchingTests(AiAnnotateTestBase):
         prompt = fake.payloads[0]["messages"][1]["content"]
         self.assertNotIn("[b0001]", prompt)
         self.assertIn("[b0002]", prompt)
+
+    def test_chapter_content_is_grouped_as_one_candidate(self) -> None:
+        blocks = [
+            {
+                "id": "b0001",
+                "index": 0,
+                "type": "heading",
+                "text": "5 试验原则",
+                "sectionTitle": "5 试验原则",
+            },
+            {
+                "id": "b0002",
+                "index": 1,
+                "type": "paragraph",
+                "text": "试验应遵循安全、可重复和可追溯的原则。",
+                "sectionTitle": "5.1 一般原则",
+                "sectionId": "s51",
+            },
+            {
+                "id": "b0003",
+                "index": 2,
+                "type": "paragraph",
+                "text": "每组试验至少准备三个有效试样。",
+                "sectionTitle": "5.2 试样数量",
+                "sectionId": "s52",
+            },
+            {
+                "id": "b0004",
+                "index": 3,
+                "type": "heading",
+                "text": "6 试验设备",
+                "sectionTitle": "6 试验设备",
+            },
+        ]
+
+        candidates = ai._candidate_blocks(blocks)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["id"], "b0001")
+        self.assertTrue(candidates[0]["grouped"])
+        self.assertIn("5 试验原则", candidates[0]["text"])
+        self.assertIn("安全、可重复", candidates[0]["text"])
+        self.assertIn("三个有效试样", candidates[0]["text"])
+
+    def test_html_table_blocks_are_not_candidates(self) -> None:
+        blocks = [
+            {
+                "id": "b0001",
+                "index": 0,
+                "type": "paragraph",
+                "text": "试验结果应符合表1的规定。",
+            },
+            {
+                "id": "b0002",
+                "index": 1,
+                "type": "html",
+                "text": "<table><tr><td>参数</td><td>数值</td></tr></table>",
+            },
+        ]
+
+        candidates = ai._candidate_blocks(blocks)
+
+        self.assertEqual(len(candidates), 1)
+        self.assertEqual(candidates[0]["id"], "b0001")
 
     def test_json_parse_failure_retries_same_batch(self) -> None:
         _, meta = self._ready_file()

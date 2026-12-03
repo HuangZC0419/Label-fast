@@ -140,7 +140,7 @@ const HIGHLIGHT_STYLE_ATTRIBUTE = 'data-lf-highlight-styles'
  * 直接写进画布会把正文糊成一片底色，用户难以复核。
  */
 const AI_SPAN_MIN_LENGTH = 2
-const AI_SPAN_MAX_LENGTH = 1200
+const AI_SPAN_MAX_LENGTH = 3000
 
 export function useMarkdownAnnotation(options: UseMarkdownAnnotationOptions) {
   const root = shallowRef<HTMLElement | null>(null)

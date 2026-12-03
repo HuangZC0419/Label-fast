@@ -121,9 +121,18 @@ AI_ANNOTATE_BATCH_MAX_SUGGESTIONS = 40
 AI_ANNOTATE_BLOCK_MAX_CHARS = int(
     os.getenv("AI_ANNOTATE_BLOCK_MAX_CHARS", "2000")
 )
+# 同一章节合并后的逻辑块上限；章节过长时拆段，避免一次 quote 超出模型输出。
+AI_ANNOTATE_SECTION_MAX_CHARS = int(
+    os.getenv("AI_ANNOTATE_SECTION_MAX_CHARS", "3500")
+)
 # 建议片段（quote）长度下限/上限：太短的片段没有标注价值，太长会跨句。
 AI_ANNOTATE_QUOTE_MIN_CHARS = 5
-AI_ANNOTATE_QUOTE_MAX_CHARS = 1200
+# 独立短块不送模型：没有章节上下文时，碎片化短句标出来反而干扰人工。
+AI_ANNOTATE_MIN_CANDIDATE_CHARS = 5
+AI_ANNOTATE_QUOTE_MAX_CHARS = 3000
+# 章节级建议必须覆盖整节主体，避免只标出半句话/半段；宁可少标也不输出残缺结果。
+AI_ANNOTATE_GROUP_MIN_COVERAGE = 0.55
+AI_ANNOTATE_GROUP_MIN_CHARS = 20
 # few-shot 示例：每个标签最多取几条、每条截断多少字。
 AI_ANNOTATE_FEWSHOT_MAX_PER_LABEL = 3
 AI_ANNOTATE_FEWSHOT_MAX_CHARS = 400

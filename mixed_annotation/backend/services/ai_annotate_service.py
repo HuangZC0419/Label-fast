@@ -48,8 +48,12 @@ from config import (
     AI_ANNOTATE_FEWSHOT_MAX_CHARS,
     AI_ANNOTATE_FEWSHOT_MAX_FILES,
     AI_ANNOTATE_FEWSHOT_MAX_PER_LABEL,
+    AI_ANNOTATE_GROUP_MIN_CHARS,
+    AI_ANNOTATE_GROUP_MIN_COVERAGE,
     AI_ANNOTATE_MAX_SUGGESTIONS,
+    AI_ANNOTATE_MIN_CANDIDATE_CHARS,
     AI_ANNOTATE_QUOTE_MAX_CHARS,
+    AI_ANNOTATE_SECTION_MAX_CHARS,
     AI_ANNOTATE_QUOTE_MIN_CHARS,
     DEEPSEEK_API_URL,
     DEEPSEEK_CONNECT_TIMEOUT,
@@ -63,21 +67,38 @@ from errors import BadRequestError, ServiceError
 
 logger = logging.getLogger(__name__)
 
-# 允许送模型的块类型：正文、HTML 片段、列表、引用。
+# 允许送模型的块类型：正文、列表、引用。
 # 标题/图片/表格/代码块刻意排除：
 # - heading 多是章节名，属于 prompt 里明确要求「不要标」的内容；
 # - image 没有可标文本；
-# - table 的纯文本经过分隔符清洗后与 canonical text 差异大，偏移极易定位失败；
+# - html 基本是表格（或复杂排版），表格内容不属于知识正文，且与 canonical text
+#   的分隔符差异大，偏移极易定位失败；
 # - code 基本只出现在附录示例里。
 # 需要放开某类块时只改这一处即可，服务层其余逻辑与块类型无关。
 _ANNOTATABLE_BLOCK_TYPES = frozenset(
-    {"paragraph", "html", "list", "quote", "blockquote"}
+    {"paragraph", "list", "quote", "blockquote"}
 )
 
 # 列表项：a）/b)、1）/2)、（1）等。国标正文由 MinerU 拆成一行一块，
 # 但人工标注通常把「引导句 + 整个列表」视为一条知识，因此送模型前先合并。
 _LIST_ITEM_RE = re.compile(r"^\s*[（(]?(?:[a-zA-Z]|[0-9]{1,2})[）).、]\s*")
 _LIST_CUE_RE = re.compile(r"(?:如下|下列|包括|以下)[^。；;]*[：:]\s*$")
+# 一级章节标题：1–9 单数字 + 空格（5 试验原则）；附录 A。
+_TOP_CHAPTER_RE = re.compile(r"^\s*(\d)(?![.\d])\s*\S")
+_APPENDIX_RE = re.compile(r"^\s*附\s*录\s*([A-Z])")
+
+
+def _top_chapter_key(text: str) -> str:
+    """从一级标题提取章节号；普通小节（5.1 / 31 水和试剂）不改变章节。"""
+
+    normalized = str(text or "").strip()
+    appendix = _APPENDIX_RE.match(normalized)
+    if appendix:
+        return f"附录{appendix.group(1)}"
+    chapter = _TOP_CHAPTER_RE.match(normalized)
+    if chapter:
+        return f"第{chapter.group(1)}章"
+    return ""
 
 # 中文引号/括号包裹的片段：模型有时会把整句再包一层引号，导致逐字匹配失败。
 _QUOTE_WRAPPERS = (
@@ -164,7 +185,7 @@ def _load_blocks(file_meta: dict[str, Any]) -> list[dict[str, Any]]:
     return [item for item in data["blocks"] if isinstance(item, dict)]
 
 
-_SKIP_SECTION_TITLES = ("前言", "前 言", "目次", "引言", "封面")
+_SKIP_SECTION_TITLES = ("前言", "前 言", "目次", "引言", "封面", "参考文献")
 
 
 def _candidate_blocks(blocks: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
@@ -177,26 +198,124 @@ def _candidate_blocks(blocks: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
 
     result: list[dict[str, Any]] = []
     filtered: list[dict[str, Any]] = []
-    for block in blocks:
+    chapter_key = ""
+    has_chapters = any(
+        str(block.get("type") or "") == "heading"
+        and _top_chapter_key(str(block.get("text") or ""))
+        for block in blocks
+    )
+    for position, block in enumerate(blocks):
+        block_type = str(block.get("type") or "")
+        block_text = block.get("text")
+        block_text = block_text.strip() if isinstance(block_text, str) else ""
+        block_id = str(block.get("id") or "").strip()
+        section = str(block.get("sectionTitle") or "").strip()
+        # 一级标题只用来标记后面的内容属于哪一章，本身不送模型；
+        # 但章节级合并时把节内标题也保留在逻辑块里，保证 quote 能跨小节连续命中。
+        if block_type == "heading":
+            detected = _top_chapter_key(block_text)
+            if detected:
+                chapter_key = detected
+            if has_chapters and chapter_key and block_text:
+                filtered.append(
+                    {
+                        "id": block_id,
+                        "text": block_text,
+                        "section": section,
+                        "section_key": section,
+                        "chapter_key": chapter_key,
+                        "heading": True,
+                        "order": (
+                            block["index"]
+                            if isinstance(block.get("index"), int)
+                            else position
+                        ),
+                    }
+                )
+            continue
+        # 有章节结构时，第一章之前的封面/发布信息不属于正文知识。
+        if has_chapters and not chapter_key:
+            continue
         block_id = str(block.get("id") or "").strip()
         if not block_id:
             continue
-        if str(block.get("type") or "") not in _ANNOTATABLE_BLOCK_TYPES:
+        if block_type not in _ANNOTATABLE_BLOCK_TYPES:
             continue
-        section = str(block.get("sectionTitle") or "").strip()
         if any(title in section for title in _SKIP_SECTION_TITLES):
             continue
-        text = block.get("text")
-        text = text.strip() if isinstance(text, str) else ""
-        if len(text) < AI_ANNOTATE_QUOTE_MIN_CHARS:
+        text = block_text
+        if len(text) < max(
+            AI_ANNOTATE_QUOTE_MIN_CHARS, AI_ANNOTATE_MIN_CANDIDATE_CHARS
+        ):
             continue
         if len(text) > AI_ANNOTATE_BLOCK_MAX_CHARS:
             text = text[:AI_ANNOTATE_BLOCK_MAX_CHARS].rstrip()
-        filtered.append({"id": block_id, "text": text, "section": section})
+        filtered.append(
+            {
+                "id": block_id,
+                "text": text,
+                "section": section,
+                "section_key": str(block.get("sectionId") or "").strip()
+                or section,
+                "chapter_key": chapter_key,
+                "order": (
+                    block["index"]
+                    if isinstance(block.get("index"), int)
+                    else position
+                ),
+            }
+        )
 
-    # 把连续的列表项合并成一个逻辑段落；若前一块是「...如下：」的引导句，
-    # 也一起并入。这样模型看到的是一段完整内容，不会把 a)/b)/1) 拆成多条。
+    # 有章节元数据时按章节合并：人工标注通常把「5 试验原则」这一整节
+    # 作为一个知识条目，而不是把节内每段/每条拆成多个标签。
+    # 章节过长（> AI_ANNOTATE_SECTION_MAX_CHARS）才按顺序拆成多个逻辑块。
     index = 0
+    while index < len(filtered):
+        block = filtered[index]
+        group_key = str(
+            block.get("chapter_key") or block.get("section_key") or ""
+        )
+        if not group_key:
+            result.append({"id": block["id"], "text": block["text"]})
+            index += 1
+            continue
+        end = index
+        group_chars = len(block["text"])
+        while (
+            end + 1 < len(filtered)
+            and str(
+                filtered[end + 1].get("chapter_key")
+                or filtered[end + 1].get("section_key")
+                or ""
+            )
+            == group_key
+            and int(filtered[end + 1].get("order") or 0)
+            == int(filtered[end].get("order") or 0) + 1
+            and group_chars + len(filtered[end + 1]["text"])
+            <= AI_ANNOTATE_SECTION_MAX_CHARS
+        ):
+            end += 1
+            group_chars += len(filtered[end]["text"])
+        # 只包含章节标题、下面没有正文的分组不送模型（避免把标题当知识）。
+        if not any(
+            not filtered[position].get("heading")
+            for position in range(index, end + 1)
+        ):
+            index = end + 1
+            continue
+        result.append(
+            {
+                "id": block["id"],
+                "text": "\n".join(
+                    filtered[position]["text"]
+                    for position in range(index, end + 1)
+                ),
+                "grouped": end > index,
+            }
+        )
+        index = end + 1
+
+    # 没有章节元数据（旧 blocks / 测试夹具）时保留列表级别的合并规则。
     while index < len(filtered):
         block = filtered[index]
         if not _LIST_ITEM_RE.match(block["text"]):
@@ -205,12 +324,10 @@ def _candidate_blocks(blocks: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
             continue
 
         group_start = index
-        # 引导句已经作为普通块放进 result 时，回退并合并。
         if (
             index > 0
             and result
             and result[-1]["id"] == filtered[index - 1]["id"]
-            and filtered[index - 1]["section"] == block["section"]
             and _LIST_CUE_RE.search(filtered[index - 1]["text"])
         ):
             result.pop()
@@ -219,19 +336,17 @@ def _candidate_blocks(blocks: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
         end = index
         while (
             end + 1 < len(filtered)
-            and filtered[end + 1]["section"] == block["section"]
             and _LIST_ITEM_RE.match(filtered[end + 1]["text"])
         ):
             end += 1
 
-        group_text = "\n".join(
-            filtered[position]["text"]
-            for position in range(group_start, end + 1)
-        )
         result.append(
             {
                 "id": filtered[group_start]["id"],
-                "text": group_text,
+                "text": "\n".join(
+                    filtered[position]["text"]
+                    for position in range(group_start, end + 1)
+                ),
                 "grouped": end > group_start,
             }
         )
@@ -358,6 +473,8 @@ def _existing_spans(file_id: str) -> list[tuple[int, int]]:
 SYSTEM_PROMPT = (
     "你是一名严谨的国标/技术文档标注助手，服务于机械、材料、工艺类技术文件的人工标注流程。\n"
     "你的任务是：从给定文档分块中找出「实际性」内容，作为实体标注的候选片段。\n"
+    "本任务重精度、不重召回：只有能把整个 section 完整、明确地归为某个标签时才输出；"
+    "只覆盖半句话、半段、残缺表格或标签不确定时，宁可不标，也不要猜。\n"
     "判定标准：\n"
     "1. 只标有实质信息的内容：具体数值、参数、指标、公差、材料牌号、"
     "试验条件、操作步骤、判定规则、强制性要求（含“应”“不应”“不得”“必须”等）。\n"
@@ -369,10 +486,11 @@ SYSTEM_PROMPT = (
     "优先完整的句子或完整条目，不得跨分块、不得改写、不得省略、不得自行补字。\n"
     "4. label 必须严格取自用户给出的标签列表；无法确定对应哪个标签时宁可不标。\n"
     "5. 同一分块可以有多个片段，但不要为同一句话重复输出。\n"
-    "6. 同一段落、同一列表属于一条知识：把 a)/b)/1) 等所有列表项连同前面的"
-    "“如下/包括”引导句作为一个整体 quote，不要逐项拆成多条；普通段落也应整体标注，"
-    "不要按单句拆开（同一段明显包含多个独立主题时除外）。\n"
-    "7. 只输出严格 JSON，不要 Markdown 代码块、不要任何解释文字，格式为："
+    "6. 同一章节/小节（section）下的连续正文、列表属于一条知识：把节内所有段落、"
+    "a)/b)/1) 列表项连成一条整体 quote，覆盖整个 section 主体，不要按段落、句子或列表项拆成多条。\n"
+    "7. 不要标注表格内容（Markdown 中的 HTML 表格、表头、数据行）；表格不参与知识标注。\n"
+    "8. 输出前自检：quote 必须覆盖该 section 的完整主体；如果只能截到局部，返回空数组。\n"
+    "9. 只输出严格 JSON，不要 Markdown 代码块、不要任何解释文字，格式为："
     '{"annotations":[{"blockId":"b0001","quote":"原文片段","label":"标签名"}]}'
 )
 
@@ -787,6 +905,33 @@ def _merge_grouped_suggestions(
     return merged
 
 
+def _filter_suggestion_coverage(
+    items: list[dict[str, Any]],
+    block_texts: dict[str, str],
+) -> tuple[list[dict[str, Any]], int]:
+    """建议必须覆盖所属逻辑块的主体，否则丢弃。
+
+    模型经常只截取节内一句/一行（截图里的「盐酸(优级纯)质量分数。」就是典型），
+    这类结果对人工没有帮助、还会污染画布。覆盖率按 canonical 偏移近似计算；
+    少量空白/标点差异已由 quote 定位时的容错吸收。
+    """
+
+    kept: list[dict[str, Any]] = []
+    skipped = 0
+    for item in items:
+        block_id = str(item.get("blockId") or "")
+        candidate = block_texts.get(block_id, "")
+        length = max(1, int(item["end"]) - int(item["start"]))
+        if (
+            length < AI_ANNOTATE_GROUP_MIN_CHARS
+            or length / max(1, len(candidate)) < AI_ANNOTATE_GROUP_MIN_COVERAGE
+        ):
+            skipped += 1
+            continue
+        kept.append(item)
+    return kept, skipped
+
+
 # ---------------------------------------------------------------------------
 # 对外入口
 # ---------------------------------------------------------------------------
@@ -845,6 +990,8 @@ async def annotate_file(file_id: str, text: str) -> dict[str, Any]:
     }
 
     suggestions: list[dict[str, Any]] = []
+    seen_suggestions: set[tuple[str, str]] = set()
+    skipped_duplicate = 0
     quote_cursor: dict[str, int] = {}
     raw_total = 0
     skipped_overlap = 0
@@ -882,6 +1029,12 @@ async def annotate_file(file_id: str, text: str) -> dict[str, Any]:
                 if prepared is None:
                     continue
                 block_id, quote, label = prepared
+                # 同一段原文（忽略空白）只保留一条：标准文档里同一句会在多个
+                # 章节/方法里重复出现，全部标出来只会制造重复标签。
+                duplicate_key = (label, _WHITESPACE_RE.sub("", quote))
+                if duplicate_key in seen_suggestions:
+                    skipped_duplicate += 1
+                    continue
                 located = find_quote(text, quote, quote_cursor)
                 if located is None:
                     # 块文本与 canonical text 不一致：宁可丢弃，也不能编造偏移。
@@ -900,24 +1053,33 @@ async def annotate_file(file_id: str, text: str) -> dict[str, Any]:
                         "blockId": block_id,
                     }
                 )
+                seen_suggestions.add(duplicate_key)
                 occupied.append((start, end))
             if reached_limit:
                 break
 
-    suggestions.sort(key=lambda item: (item["start"], item["end"]))
     suggestions = _merge_grouped_suggestions(
         suggestions, grouped_ids, text, existing_ranges
     )
+    suggestions, skipped_incomplete = _filter_suggestion_coverage(
+        suggestions, block_texts
+    )
+    suggestions.sort(key=lambda item: (item["start"], item["end"]))
+    stats: dict[str, int] = {
+        "labels": len(labels),
+        "blocks": len(candidates),
+        "batches": executed_batches,
+        "raw": raw_total,
+        "accepted": len(suggestions),
+        "skipped_overlap": skipped_overlap,
+    }
+    if skipped_incomplete:
+        stats["skipped_incomplete"] = skipped_incomplete
+    if skipped_duplicate:
+        stats["skipped_duplicate"] = skipped_duplicate
     return {
         "suggestions": suggestions,
-        "stats": {
-            "labels": len(labels),
-            "blocks": len(candidates),
-            "batches": executed_batches,
-            "raw": raw_total,
-            "accepted": len(suggestions),
-            "skipped_overlap": skipped_overlap,
-        },
+        "stats": stats,
         "elapsed_ms": int(round((time.perf_counter() - started) * 1000)),
         "model": DEEPSEEK_MODEL,
     }
