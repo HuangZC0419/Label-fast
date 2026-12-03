@@ -42,6 +42,16 @@ def test_append_wrapped_caption_continuation() -> None:
     )
 
 
+def test_table_cell_lines_are_not_joined_into_caption() -> None:
+    lines = [
+        {"text": "表 2 弯曲性能试验结果", "score": 0.99, "top": 100.0, "left": 100.0},
+        {"text": "n2.5", "score": 0.99, "top": 140.0, "left": 130.0, "in_table": True},
+        {"text": "1.2", "score": 0.99, "top": 170.0, "left": 130.0, "in_table": True},
+        {"text": "其他表格文字", "score": 0.99, "top": 200.0, "left": 140.0, "in_table": True},
+    ]
+    assert extract_caption(lines) == "表2 弯曲性能试验结果"
+
+
 def test_do_not_take_dimension_or_header_as_preceding_title() -> None:
     assert extract_caption(_lines("150", "图8")) == "图8"
     assert extract_caption(_lines("名称", "表2")) == "表2"

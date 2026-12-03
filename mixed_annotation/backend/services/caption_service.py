@@ -124,8 +124,16 @@ def extract_caption(lines: Iterable[dict[str, Any]]) -> str:
                 "score": score,
                 "top": _coord(line.get("top")),
                 "left": _coord(line.get("left")),
+                "in_table": line.get("in_table") is True,
             }
         )
+
+    # 表格内部的单元格文字不参与标题：OCR 会把表头/数据行识别成很多短行，
+    # 一旦被当成标题续行，就会出现「表2 n2.5」这类把表格内容拼进标题的结果。
+    # 若整张图都被误判为表格（例如没有检测到黑边），退回全量行，避免标题直接丢失。
+    outside_table = [item for item in texts if not item["in_table"]]
+    if outside_table:
+        texts = outside_table
 
     number_only: str = ""
     for index, item in enumerate(texts):
