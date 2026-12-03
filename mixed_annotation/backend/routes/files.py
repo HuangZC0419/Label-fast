@@ -110,6 +110,7 @@ async def upload_file(
     enable_table: bool = Form(DEFAULT_ENABLE_TABLE),
     enable_formula: bool = Form(DEFAULT_ENABLE_FORMULA),
     dpi: int = Form(DEFAULT_DPI),
+    parse_method: str = Form("auto"),
     defer_conversion: bool = Form(False),
 ) -> dict:
     """保存原始文件并创建记录。
@@ -120,6 +121,9 @@ async def upload_file(
 
     if dpi < MIN_DPI or dpi > MAX_DPI:
         raise BadRequestError(f"dpi 必须在 {MIN_DPI} 到 {MAX_DPI} 之间")
+    parse_method = (parse_method or "auto").strip().lower()
+    if parse_method not in {"auto", "txt", "ocr"}:
+        raise BadRequestError("parse_method 仅支持 auto、txt 或 ocr")
 
     extension = normalize_extension(file.filename)
     allowed = ALLOWED_UPLOADS.get(extension)
@@ -142,6 +146,7 @@ async def upload_file(
         enable_table=enable_table,
         enable_formula=enable_formula,
         dpi=dpi,
+        parse_method=parse_method,
         initial_status="uploading",
     )
     file_id = meta["id"]
@@ -202,6 +207,7 @@ async def upload_file(
             enable_table=enable_table,
             enable_formula=enable_formula,
             dpi=dpi,
+            parse_method=parse_method,
             reset_results=False,
             filename=meta["source_filename"],
             content_type=media_type,

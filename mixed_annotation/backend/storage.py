@@ -1104,6 +1104,7 @@ def create_file(
     enable_table: bool,
     enable_formula: bool,
     dpi: int,
+    parse_method: str = "auto",
     initial_status: str = "uploaded",
 ) -> tuple[dict[str, Any], Path]:
     """创建文件元数据并返回 (meta, 源文件目标路径)。
@@ -1145,6 +1146,7 @@ def create_file(
             "enable_table": bool(enable_table),
             "enable_formula": bool(enable_formula),
             "dpi": int(dpi),
+            "parse_method": str(parse_method or "auto").strip().lower() or "auto",
             # 内部字段：仅用于夜间队列排序，不对外暴露。
             "queue_seq": _next_queue_seq(),
             # 内部字段：OCR 服务不可用时的自动重试次数，成功后归零。

@@ -180,12 +180,76 @@ let dictionaryRevision = 0
 /** usage 请求令牌：只接受「当前项目 + 最新一次请求」的响应，旧响应直接丢弃。 */
 let labelUsageToken = 0
 
-const conversionOptions = reactive<ConversionOptions>({
+const DEFAULT_CONVERSION_OPTIONS: ConversionOptions = {
   enable_table: true,
-  enable_formula: false,
-  dpi: 200,
-  parse_method: 'auto',
+  enable_formula: true,
+  dpi: 400,
+  parse_method: 'ocr',
+}
+
+const conversionOptions = reactive<ConversionOptions>({
+  ...DEFAULT_CONVERSION_OPTIONS,
 })
+
+const CONVERSION_OPTIONS_STORAGE_PREFIX = 'labelfast.mixed.conversionOptions.'
+
+/**
+ * 项目级转换参数的本地持久化。
+ *
+ * 后端项目记录目前只保存名称/字典，批量上传参数由前端维护；写入
+ * localStorage 后，切换项目或刷新页面仍能沿用该项目上次选择的精度。
+ * 读取时逐字段校验，坏数据回落到最高精度默认值。
+ */
+function loadConversionOptionsForProject(projectId: string): void {
+  const fallback = { ...DEFAULT_CONVERSION_OPTIONS }
+  if (!projectId) {
+    Object.assign(conversionOptions, fallback)
+    return
+  }
+  try {
+    const raw = window.localStorage.getItem(
+      `${CONVERSION_OPTIONS_STORAGE_PREFIX}${projectId}`,
+    )
+    if (!raw) {
+      Object.assign(conversionOptions, fallback)
+      return
+    }
+    const saved = JSON.parse(raw) as Partial<ConversionOptions>
+    const parse = saved.parse_method
+    Object.assign(conversionOptions, {
+      enable_table:
+        typeof saved.enable_table === 'boolean'
+          ? saved.enable_table
+          : fallback.enable_table,
+      enable_formula:
+        typeof saved.enable_formula === 'boolean'
+          ? saved.enable_formula
+          : fallback.enable_formula,
+      dpi:
+        typeof saved.dpi === 'number' && Number.isFinite(saved.dpi)
+          ? saved.dpi
+          : fallback.dpi,
+      parse_method:
+        parse === 'auto' || parse === 'txt' || parse === 'ocr'
+          ? parse
+          : fallback.parse_method,
+    })
+  } catch {
+    Object.assign(conversionOptions, fallback)
+  }
+}
+
+function persistConversionOptions(projectId: string): void {
+  if (!projectId) return
+  try {
+    window.localStorage.setItem(
+      `${CONVERSION_OPTIONS_STORAGE_PREFIX}${projectId}`,
+      JSON.stringify(conversionOptions),
+    )
+  } catch {
+    // 隐私模式/配额不足时只影响下次打开，不阻断本次批量上传。
+  }
+}
 
 /* 「重新 OCR」弹窗：按文件覆盖识别参数，不影响项目默认上传参数。 */
 const reconvertOpen = ref(false)
@@ -543,6 +607,8 @@ async function openProject(id: string): Promise<void> {
   files.value = []
   selectedFile.value = null
   missingRounds.clear()
+  // 每个项目沿用自己上次的批量识别参数；没有记录时回到最高精度默认值。
+  loadConversionOptionsForProject(id)
   rememberProject(id)
   await loadProjectDetail(id)
 }
@@ -1593,6 +1659,8 @@ async function handleSettingsSubmit(payload: ProjectSettingsPayload): Promise<vo
     return
   }
   applyConversionOptions(payload.options)
+  // 新建/编辑都按当前项目保存批量识别参数，刷新后仍生效。
+  persistConversionOptions(currentProject.value?.id ?? '')
   settingsOpen.value = false
 }
 
@@ -1629,7 +1697,6 @@ async function confirmDeleteProject(): Promise<void> {
 function applyConversionOptions(options: ConversionOptions): void {
   Object.assign(conversionOptions, options)
 }
-
 function onInvalidUpload(message: string): void {
   setNotice('error', message)
 }
@@ -1654,6 +1721,7 @@ async function handleUpload(file: File): Promise<void> {
     form.append('enable_table', String(conversionOptions.enable_table))
     form.append('enable_formula', String(conversionOptions.enable_formula))
     form.append('dpi', String(conversionOptions.dpi))
+    form.append('parse_method', conversionOptions.parse_method)
 
     const payload = await apiFetch<unknown>(
       `/projects/${encodeURIComponent(projectId)}/files`,
@@ -1766,6 +1834,7 @@ async function handleBatchImport(batch: File[]): Promise<void> {
       form.append('enable_table', String(options.enable_table))
       form.append('enable_formula', String(options.enable_formula))
       form.append('dpi', String(options.dpi))
+      form.append('parse_method', options.parse_method)
       form.append('defer_conversion', 'true')
 
       // 单文件 2 分钟硬超时；超时按失败处理，继续下一个文件。

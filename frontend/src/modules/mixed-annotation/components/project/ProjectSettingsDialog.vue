@@ -27,7 +27,13 @@ const emit = defineEmits<{
   submit: [payload: ProjectSettingsPayload]
 }>()
 
-const DPI_OPTIONS = [150, 200, 250, 300] as const
+const DPI_OPTIONS = [150, 200, 250, 300, 400] as const
+
+const PARSE_OPTIONS = [
+  { value: 'auto', label: '自动判断' },
+  { value: 'ocr', label: '强制 OCR' },
+  { value: 'txt', label: '仅文本层' },
+] as const
 
 const name = ref('')
 const optionsDraft = ref<ConversionOptions>({ ...props.options })
@@ -172,8 +178,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
                 <option v-for="dpi in DPI_OPTIONS" :key="dpi" :value="dpi">{{ dpi }}</option>
               </select>
             </label>
+            <label class="psd-dpi">
+              <span class="psd-dpi-label">解析方式</span>
+              <select v-model="optionsDraft.parse_method" class="mx-input" :disabled="busy">
+                <option
+                  v-for="option in PARSE_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
           </div>
-          <p class="field-hint">公式识别在 CPU 下较慢，可按需开启；DPI 越高越清晰，也更耗时。</p>
+          <p class="field-hint">
+            批量上传默认使用 400 DPI + 表格/公式识别 + 强制 OCR；需要更快时可降到 300 DPI 或自动判断。
+          </p>
         </section>
       </div>
 
