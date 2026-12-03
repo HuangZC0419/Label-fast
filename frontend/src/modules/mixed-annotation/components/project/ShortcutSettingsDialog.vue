@@ -11,6 +11,10 @@ import {
   isSupportedShortcut,
   normalizeShortcut,
 } from '../../utils/shortcuts'
+import {
+  DEFAULT_CAPTURE_SHORTCUTS,
+  type CaptureShortcuts,
+} from '../../utils/captureShortcuts'
 
 /**
  * 项目级快捷键设置弹窗。
@@ -33,12 +37,30 @@ const props = defineProps<{
   busy: boolean
   /** 后端失败原因（中文 detail），弹窗内就地展示。 */
   error?: string
+  /** 图/表与公式标注的全局快捷键。 */
+  captureShortcuts?: CaptureShortcuts
 }>()
 
 const emit = defineEmits<{
   'update:open': [open: boolean]
   save: [payload: ProjectShortcutsPatch]
+  /** 功能区快捷键保存（浏览器级偏好，不走项目 PATCH）。 */
+  'save-capture': [shortcuts: CaptureShortcuts]
 }>()
+
+const CAPTURE_KEY_OPTIONS = [
+  'F2',
+  'F3',
+  'F4',
+  'F5',
+  'F6',
+  'F7',
+  'F8',
+  'F9',
+  'F10',
+  'F11',
+  'F12',
+] as const
 
 type ShortcutSource = 'default' | 'custom' | 'none'
 
@@ -62,6 +84,10 @@ const draft = ref<Record<string, string>>({})
 const recordingLabel = ref<string | null>(null)
 /** 录制过程中被拒绝的原因（保留键 / 已占用），按标签就地展示。 */
 const recordErrors = ref<Record<string, string>>({})
+/** 功能区（图/表、公式）快捷键草稿。 */
+const captureDraft = ref<CaptureShortcuts>({
+  ...(props.captureShortcuts ?? DEFAULT_CAPTURE_SHORTCUTS),
+})
 
 /** 弹窗打开时的原始覆盖项：用于计算增量与「是否有改动」。 */
 const original = computed<Record<string, string>>(() => {
@@ -72,6 +98,27 @@ const original = computed<Record<string, string>>(() => {
     if (combo && !isReservedShortcut(combo)) result[label] = combo
   }
   return result
+})
+
+/** 弹窗打开时的功能区快捷键：用于判断是否变化。 */
+const captureOriginal = computed<CaptureShortcuts>(() => ({
+  ...(props.captureShortcuts ?? DEFAULT_CAPTURE_SHORTCUTS),
+}))
+
+const captureChanged = computed(
+  () =>
+    captureDraft.value.figure !== captureOriginal.value.figure ||
+    captureDraft.value.formula !== captureOriginal.value.formula,
+)
+
+/** 功能区两个键不能相同，也不能和当前标签有效快捷键冲突。 */
+const captureConflict = computed(() => {
+  const { figure, formula } = captureDraft.value
+  if (figure === formula) return '图/表和公式不能使用同一个快捷键'
+  const used = new Set(Object.values(effective.value))
+  if (used.has(figure)) return `「${formatShortcut(figure)}」已被标签快捷键占用`
+  if (used.has(formula)) return `「${formatShortcut(formula)}」已被标签快捷键占用`
+  return ''
 })
 
 /** 合并默认规则与覆盖项后的有效快捷键。 */
@@ -111,7 +158,11 @@ const hasConflict = computed(() => conflicts.value.length > 0)
  * 没有任何改动时也禁用保存，避免发出空 PATCH。
  */
 const canSave = computed(
-  () => !props.busy && !hasConflict.value && changeCount.value > 0,
+  () =>
+    !props.busy &&
+    !hasConflict.value &&
+    !captureConflict.value &&
+    (changeCount.value > 0 || captureChanged.value),
 )
 
 /** 本次提交的增量：只包含真正变化的覆盖项。 */
@@ -143,6 +194,7 @@ const changeCount = computed(
 
 function resetDraft(): void {
   draft.value = { ...original.value }
+  captureDraft.value = { ...captureOriginal.value }
   recordingLabel.value = null
   recordErrors.value = {}
 }
@@ -187,8 +239,9 @@ function clearRecordError(label: string): void {
  * 单独说明占用者，比笼统说「系统保留键」更容易理解为什么不能用。
  */
 function reservedShortcutMessage(combo: string): string {
-  if (combo === 'F2') return '「F2」已固定为「公式标注」的快捷键，已被占用，请换一个组合'
-  if (combo === 'F3') return '「F3」已固定为右侧「图片／表格标注」的快捷键，已被占用，请换一个组合'
+  if (combo === 'F2' || combo === 'F3') {
+    return `「${combo}」是功能区快捷键保留键，不能设置给标签；可在下方「功能区快捷键」中调整`
+  }
   return `「${formatShortcut(combo)}」是系统保留快捷键（撤销/保存/删除/关系等），请换一个组合`
 }
 
@@ -298,10 +351,18 @@ function close(): void {
 
 function submit(): void {
   if (!canSave.value || recordingLabel.value) return
-  emit('save', {
-    shortcuts_set: { ...pending.value.set },
-    shortcuts_unset: [...pending.value.unset],
-  })
+  if (captureChanged.value) {
+    emit('save-capture', { ...captureDraft.value })
+  }
+  if (changeCount.value > 0) {
+    emit('save', {
+      shortcuts_set: { ...pending.value.set },
+      shortcuts_unset: [...pending.value.unset],
+    })
+    return
+  }
+  // 只改功能区快捷键时没有项目 PATCH，关闭弹窗由这里负责。
+  if (captureChanged.value) emit('update:open', false)
 }
 
 function rowMessage(row: ShortcutRow): string {
@@ -395,8 +456,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
         <p class="ssd-tip">
           点击「录制」后直接按下目标组合（如 <kbd>q</kbd> 或 <kbd>Ctrl</kbd> + <kbd>K</kbd>），按
           <kbd>Esc</kbd> 取消录制。选中正文后按该组合即可应用标签。
-          注意 <kbd>F2</kbd> 已固定为「公式标注」、<kbd>F3</kbd> 已固定为右侧「图片／表格标注」，
-          都不能设置为标签快捷键。
+          <kbd>F2</kbd>/<kbd>F3</kbd> 是功能区默认键（可在下方修改），仍不能设置为标签快捷键。
         </p>
 
         <div v-if="labels.length > 0" class="ssd-list">
@@ -454,6 +514,42 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
           </div>
         </div>
         <p v-else class="ssd-empty">项目还没有配置实体标签，先在上方字典卡片中添加标签。</p>
+        <div class="ssd-capture">
+          <h3 class="ssd-capture-title">功能区快捷键</h3>
+          <p class="ssd-capture-desc">
+            用于右侧 PDF 预览的拖框标注，和标签快捷键分开保存；默认
+            <kbd>F3</kbd> 图片／表格、<kbd>F2</kbd> 公式。
+          </p>
+          <div class="ssd-capture-row">
+            <span class="ssd-capture-label">图片／表格标注</span>
+            <select
+              v-model="captureDraft.figure"
+              class="ssd-select"
+              :disabled="busy"
+              aria-label="图片／表格标注快捷键"
+            >
+              <option v-for="key in CAPTURE_KEY_OPTIONS" :key="`fig-${key}`" :value="key">
+                {{ key }}
+              </option>
+            </select>
+          </div>
+          <div class="ssd-capture-row">
+            <span class="ssd-capture-label">公式标注</span>
+            <select
+              v-model="captureDraft.formula"
+              class="ssd-select"
+              :disabled="busy"
+              aria-label="公式标注快捷键"
+            >
+              <option v-for="key in CAPTURE_KEY_OPTIONS" :key="`formula-${key}`" :value="key">
+                {{ key }}
+              </option>
+            </select>
+          </div>
+          <p v-if="captureConflict" class="ssd-row-error" role="alert">
+            {{ captureConflict }}
+          </p>
+        </div>
       </div>
 
       <p v-if="hasConflict" class="ssd-error" role="alert">
@@ -463,7 +559,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
 
       <footer class="ssd-actions">
         <span class="ssd-actions-hint">
-          {{ changeCount > 0 ? `${changeCount} 项改动待保存` : '尚未修改快捷键' }}
+          {{ changeCount + (captureChanged ? 1 : 0) > 0
+            ? `${changeCount + (captureChanged ? 1 : 0)} 项改动待保存`
+            : '尚未修改快捷键' }}
         </span>
         <button
           ref="cancelRef"
@@ -570,6 +668,72 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true))
   color: var(--ink-2);
   font-family: var(--font-mono);
   font-size: 9px;
+}
+
+/* 功能区快捷键：与标签快捷键分区，使用下拉而不是录制，避免与标签录制态冲突。 */
+.ssd-capture {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 14px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+}
+
+.ssd-capture-title {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ssd-capture-desc {
+  margin: 0;
+  color: var(--ink-4);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.ssd-capture-desc kbd {
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--surface-raised);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 9px;
+}
+
+.ssd-capture-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ssd-capture-label {
+  color: var(--ink-2);
+  font-size: 11px;
+}
+
+.ssd-select {
+  width: 92px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.ssd-select:focus-visible {
+  outline: none;
+  border-color: var(--signal);
+  box-shadow: 0 0 0 2px var(--signal-soft);
 }
 
 /* 标签多时内部滚动，弹窗整体不撑破视口 */

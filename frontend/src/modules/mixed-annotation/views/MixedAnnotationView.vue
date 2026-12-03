@@ -17,6 +17,11 @@ import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import EmptyState from '../components/common/EmptyState.vue'
 import MixedWorkspace from '../components/workspace/MixedWorkspace.vue'
 import {
+  loadCaptureShortcuts,
+  saveCaptureShortcuts,
+  type CaptureShortcuts,
+} from '../utils/captureShortcuts'
+import {
   ApiError,
   apiFetch,
   downloadProjectExcel,
@@ -142,6 +147,8 @@ const splitBusy = ref(false)
 const splitError = ref('')
 /** 「自定义快捷键」弹窗：项目级共享，保存时走 PATCH 的 set/unset 增量。 */
 const shortcutOpen = ref(false)
+/** 图/表与公式标注的全局快捷键（浏览器级偏好，默认 F3 / F2）。 */
+const captureShortcuts = ref<CaptureShortcuts>(loadCaptureShortcuts())
 const shortcutBusy = ref(false)
 const shortcutError = ref('')
 /** 字典卡片保存状态，供卡片展示「保存中 / 已保存 / 失败」反馈。 */
@@ -936,6 +943,12 @@ function openShortcutDialog(): void {
   if (!currentProject.value) return
   shortcutError.value = ''
   shortcutOpen.value = true
+}
+
+/** 功能区快捷键是浏览器级设置，不走项目 PATCH；保存后立即生效。 */
+function submitCaptureShortcuts(shortcuts: CaptureShortcuts): void {
+  captureShortcuts.value = { ...shortcuts }
+  saveCaptureShortcuts(shortcuts)
 }
 
 /**
@@ -2412,6 +2425,7 @@ onUnmounted(() => {
             :labels="currentProject.labels"
             :relation-types="currentProject.relation_types"
             :shortcuts="currentProject.shortcuts ?? {}"
+            :capture-shortcuts="captureShortcuts"
             @saved="onWorkspaceSaved"
             @refresh="refreshSelectedFile"
             @edit-shortcuts="openShortcutDialog"
@@ -2528,7 +2542,9 @@ onUnmounted(() => {
       :shortcuts="currentProject?.shortcuts ?? {}"
       :busy="shortcutBusy"
       :error="shortcutError"
+      :capture-shortcuts="captureShortcuts"
       @save="submitShortcuts"
+      @save-capture="submitCaptureShortcuts"
     />
   </div>
 </template>

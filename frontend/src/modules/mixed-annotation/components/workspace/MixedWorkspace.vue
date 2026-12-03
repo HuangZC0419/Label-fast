@@ -28,6 +28,10 @@ import { normalizeBlocks } from '../../utils/blocks'
 import { looksLikeGarbledMarkdown } from '../../utils/textQuality'
 import { figureKindLabel } from '../../utils/figureKind'
 import { mapScrollTop, type ScrollInfo } from '../../utils/scrollSync'
+import {
+  DEFAULT_CAPTURE_SHORTCUTS,
+  type CaptureShortcuts,
+} from '../../utils/captureShortcuts'
 import AiAnnotateDialog from './AiAnnotateDialog.vue'
 import FigureDialog from './FigureDialog.vue'
 import MarkdownAnnotator from './MarkdownAnnotator.vue'
@@ -108,6 +112,8 @@ const props = defineProps<{
   relationTypes: string[]
   /** 项目级自定义快捷键覆盖项；透传给标注画布，决定 chip 徽标与实际按键。 */
   shortcuts: Record<string, string>
+  /** 图/表与公式标注的全局快捷键（默认 F3 / F2，用户可改）。 */
+  captureShortcuts?: CaptureShortcuts
 }>()
 
 const emit = defineEmits<{
@@ -1529,12 +1535,14 @@ function refreshStatus(): void {
 }
 
 function handleGlobalKeydown(event: KeyboardEvent): void {
-  // F2：公式标注；F3：图片／表格标注。两者都是固定入口，互不影响。
-  if (event.key === 'F2' && !event.repeat) {
+  // 图/表与公式标注入口使用用户可配置的 F 键，默认 F3 / F2。
+  const captureKeys = props.captureShortcuts ?? DEFAULT_CAPTURE_SHORTCUTS
+  const pressedKey = event.key.toUpperCase()
+  if (!event.repeat && pressedKey === captureKeys.formula.toUpperCase()) {
     handleFormulaShortcut(event)
     return
   }
-  if (event.key === 'F3' && !event.repeat) {
+  if (!event.repeat && pressedKey === captureKeys.figure.toUpperCase()) {
     handleCaptureShortcut(event)
     return
   }
