@@ -341,6 +341,52 @@ def configure_model_source() -> str:
     return model_source
 
 
+def _install_offline_first_model_download() -> None:
+    """模型已缓存时优先离线加载，避免 ModelScope 联网失败拖垮 OCR。
+
+    ModelScope 的 snapshot_download 默认 local_files_only=False：即使本地
+    缓存完整，也会先联网获取 endpoint 与文件清单。系统代理失效或断网时
+    这一步会直接抛连接异常，表现为 MinerU 子进程退出码 1、前端提示
+    "MinerU 转换失败"。这里把 snapshot_download 包装成"先离线命中缓存，
+    未命中再联网"，保证已有模型时 OCR 不依赖网络。
+    """
+
+    try:
+        import modelscope
+        from modelscope import snapshot_download as modelscope_snapshot_download
+    except Exception:  # pragma: no cover - modelscope 缺失时保持原行为
+        return
+
+    if getattr(modelscope_snapshot_download, "_label_fast_offline_first", False):
+        return
+
+    def offline_first_snapshot_download(
+        repo_id: str, *args: Any, **kwargs: Any
+    ) -> str:
+        if not kwargs.get("local_files_only"):
+            try:
+                return modelscope_snapshot_download(
+                    repo_id, *args, local_files_only=True, **kwargs
+                )
+            except Exception:
+                # 缓存不完整或参数不支持离线时，回退到原有联网下载路径。
+                pass
+        return modelscope_snapshot_download(repo_id, *args, **kwargs)
+
+    offline_first_snapshot_download._label_fast_offline_first = True  # type: ignore[attr-defined]
+    modelscope.snapshot_download = offline_first_snapshot_download
+    try:
+        # mineru.models_download_utils 使用 from modelscope import snapshot_download，
+        # 只要在导入 mineru 之前替换顶层属性即可生效；这里再补一次模块级替换作兜底。
+        import modelscope.hub.snapshot_download as modelscope_hub_snapshot_download
+
+        modelscope_hub_snapshot_download.snapshot_download = (
+            offline_first_snapshot_download
+        )
+    except Exception:
+        pass
+
+
 def resolve_effective_parse_method(parse_method: str, high_accuracy: bool) -> str:
     normalized = (parse_method or "auto").strip().lower()
     # In quality-first mode, prefer real OCR over PDF text-layer extraction.
@@ -360,6 +406,10 @@ def main() -> int:
         os.environ["MINERU_DEVICE_MODE"] = device
 
     model_source = configure_model_source()
+
+    # 必须在导入 mineru 之前完成替换：models_download_utils 在导入阶段就
+    # 绑定了 snapshot_download 的引用。
+    _install_offline_first_model_download()
 
     from mineru.cli.common import do_parse, read_fn
 

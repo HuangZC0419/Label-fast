@@ -487,6 +487,19 @@ def _build_env() -> dict[str, str]:
         env["MINERU_DEVICE_MODE"] = config.MINERU_DEVICE_MODE
     if config.MINERU_MODEL_SOURCE:
         env["MINERU_MODEL_SOURCE"] = config.MINERU_MODEL_SOURCE
+    # 系统代理失效时（例如代理软件关闭但 Windows 系统代理仍指向
+    # 127.0.0.1:7897），联网下载兜底会直接失败。ModelScope 是国内源，
+    # 直连即可，这里把它加入 NO_PROXY，保证子进程即使需要联网也绕过
+    # 失效代理。
+    existing_no_proxy = env.get("NO_PROXY") or env.get("no_proxy") or ""
+    no_proxy_entries = [
+        item.strip() for item in existing_no_proxy.split(",") if item.strip()
+    ]
+    for entry in ("modelscope.cn", "127.0.0.1", "localhost"):
+        if entry not in no_proxy_entries:
+            no_proxy_entries.append(entry)
+    env["NO_PROXY"] = ",".join(no_proxy_entries)
+    env["no_proxy"] = env["NO_PROXY"]
     return env
 
 
