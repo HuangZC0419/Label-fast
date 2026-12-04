@@ -13,6 +13,7 @@ import ShortcutSettingsDialog from '../components/project/ShortcutSettingsDialog
 import ImportDialog from '../components/project/ImportDialog.vue'
 import ReconvertDialog from '../components/project/ReconvertDialog.vue'
 import ImportLabelsDialog from '../components/project/ImportLabelsDialog.vue'
+import InheritProjectDialog from '../components/project/InheritProjectDialog.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import EmptyState from '../components/common/EmptyState.vue'
 import MixedWorkspace from '../components/workspace/MixedWorkspace.vue'
@@ -1972,6 +1973,7 @@ async function reconvertSelectedFile(): Promise<void> {
 
 /* 「从其他项目导入实体标签」弹窗：只做选择，写入复用字典增量保存链路。 */
 const importLabelsOpen = ref(false)
+const inheritProjectOpen = ref(false)
 
 function handleImportLabels(labels: string[]): void {
   const project = currentProject.value
@@ -1979,6 +1981,28 @@ function handleImportLabels(labels: string[]): void {
   importLabelsOpen.value = false
   handleDictionarySave({ labels_add: labels })
   setNotice('info', `正在把 ${labels.length} 个标签导入「${project.name}」`)
+}
+
+/** 从源项目继承标签/关系：只提交当前项目缺失的增量，已有项不覆盖。 */
+function handleInheritDictionary(payload: {
+  labels: string[]
+  relation_types: string[]
+}): void {
+  const project = currentProject.value
+  if (!project) return
+  inheritProjectOpen.value = false
+  if (payload.labels.length === 0 && payload.relation_types.length === 0) {
+    setNotice('info', '源项目的标签和关系当前项目都已经有了。')
+    return
+  }
+  handleDictionarySave({
+    labels_add: payload.labels,
+    relation_types_add: payload.relation_types,
+  })
+  setNotice(
+    'info',
+    `正在继承 ${payload.labels.length} 个标签、${payload.relation_types.length} 种关系到「${project.name}」`,
+  )
 }
 
 /* ------------------------------------------------------------------ */
@@ -2342,6 +2366,7 @@ onUnmounted(() => {
           @restore="restoreMissingLabels"
           @edit-shortcuts="openShortcutDialog"
           @import-labels="importLabelsOpen = true"
+          @inherit-labels="inheritProjectOpen = true"
         />
 
         <!--
@@ -2522,6 +2547,16 @@ onUnmounted(() => {
       :existing-labels="currentProject?.labels ?? []"
       @close="importLabelsOpen = false"
       @submit="handleImportLabels"
+    />
+
+    <InheritProjectDialog
+      :open="inheritProjectOpen"
+      :projects="projects"
+      :current-project-id="currentProject?.id ?? ''"
+      :existing-labels="currentProject?.labels ?? []"
+      :existing-relation-types="currentProject?.relation_types ?? []"
+      @close="inheritProjectOpen = false"
+      @submit="handleInheritDictionary"
     />
 
     <!-- 重新 OCR：参数设置弹窗（按当前选中文件生效）。 -->

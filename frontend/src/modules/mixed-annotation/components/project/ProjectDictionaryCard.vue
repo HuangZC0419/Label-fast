@@ -37,6 +37,8 @@ const emit = defineEmits<{
   'edit-shortcuts': []
   /** 打开「从其他项目导入实体标签」弹窗。 */
   'import-labels': []
+  /** 打开「按项目继承标签与关系」弹窗。 */
+  'inherit-labels': []
 }>()
 
 type DictionarySection = 'labels' | 'relation_types'
@@ -550,6 +552,14 @@ onBeforeUnmount(() => {
             <span class="dict-count">{{ labels.length }} 个</span>
           </div>
           <div class="dict-section-actions">
+            <button
+              type="button"
+              class="dict-import-btn"
+              title="按项目继承标签与关系类型"
+              @click="emit('inherit-labels')"
+            >
+              继承
+            </button>
             <button
               type="button"
               class="dict-import-btn"
