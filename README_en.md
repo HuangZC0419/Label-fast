@@ -1,23 +1,53 @@
 <div align="center">
 
-# Data Annotation & Classification Toolkit
+# Data Annotation & Classification Toolkit · Label-Fast
 
-**An offline, all-in-one platform for text, image and document annotation and classification**
+**Chinese-first, fully offline, self-hosted open-source data annotation platform**
 
-Codename: **Label-Fast** · Repository: <https://github.com/HuangZC0419/Label-fast>
+Text NER / image bounding boxes / VQA corpora / PDF-OCR mixed annotation / LLM training data / NER training & inference
 
-[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
-[![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
-[![SQLite](https://img.shields.io/badge/SQLite-3-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![GitHub Stars](https://img.shields.io/github/stars/HuangZC0419/Label-fast?style=social)](https://github.com/HuangZC0419/Label-fast)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](#)
+[![Offline Ready](https://img.shields.io/badge/Offline-100%25-brightgreen)](#)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/HuangZC0419/Label-fast/pulls)
 
 [简体中文](README.md) | [English](README_en.md)
 
 </div>
 
 ---
+
+> **Label-Fast** is a fully offline **open-source data annotation platform** covering
+> **text NER & relation extraction, image bounding boxes & VQA, LLM QA corpora, PDF/OCR
+> mixed annotation, standard-number classification and RoBERTa-CRF model annotation/training**.
+> Built to work out of the box in air-gapped, intranet and classified environments.
+>
+> **Quick start**: double-click `start.bat` in the repository root (or run `start.bat --check`
+> for port detection only), then open the frontend address printed in the window.
+
+## ✨ Why Label-Fast
+
+| Highlight | Detail |
+| --- | --- |
+| 🖥️ **One-click start** | `start.bat` launches all 7 services; ports shift automatically and are shown in Windows Terminal tabs |
+| 🔌 **Fully offline** | OCR models, training weights and frontend assets are all local — no external CDN or cloud API |
+| 🧩 **Six-in-one platform** | Text / image / QA / mixed / model / classification modules behind unified auth and project management |
+| 📄 **Document-level annotation** | PDF / image to Markdown via MinerU, with entity, relation, table and figure annotation plus multi-format export |
+| 🤖 **Annotation-to-training loop** | RoBERTa-CRF NER training, evaluation and inference can consume annotation results directly |
+| 🇨🇳 **Chinese-first** | Chinese UI and docs, OCR and classification tuned for GB / GJB standard documents |
+
+## Contents
+
+- [Overview](#overview)
+- [Features](#features)
+- [Architecture](#architecture)
+- [Repository layout](#repository-layout)
+- [Quick start](#quick-start)
+- [Data and models (not tracked by git)](#data-and-models-not-tracked-by-git)
+- [Documentation](#documentation)
+- [FAQ](#faq)
+- [Support](#support)
+- [Conventions](#conventions)
 
 ## Overview
 
@@ -213,6 +243,16 @@ Yes — set `MINERU_DEVICE_MODE=cpu` in `start.bat`. OCR and training become not
 **How do other machines on the LAN connect?**
 The frontend listens on `0.0.0.0`; open `http://<host-ip>:<frontend-port>`. All API traffic is
 proxied by Vite on the host, so no backend port has to be exposed.
+
+## Support
+
+If Label-Fast helps your data annotation, model training or internal tooling, please
+**give it a Star ⭐** — it is the most direct encouragement for continued maintenance.
+Issues and pull requests are welcome.
+
+- Homepage: <https://github.com/HuangZC0419/Label-fast>
+- Issues: <https://github.com/HuangZC0419/Label-fast/issues>
+- Chinese README: [README.md](README.md)
 
 ## Conventions
 

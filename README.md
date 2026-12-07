@@ -1,17 +1,15 @@
 <div align="center">
 
-# 数据标注与分类工具
+# 数据标注与分类工具 · Label-Fast
 
-**面向文本 / 图像 / 文档多模态数据的离线标注与分类一体化平台**
+**中文优先、完全离线、可自托管的开源数据标注与分类平台**
 
-网络代号：**Label-Fast** · 仓库：<https://github.com/HuangZC0419/Label-fast>
+Offline multimodal annotation platform — NER/RE · Image + VQA · PDF/OCR · LLM corpus
 
-[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.109%2B-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![Vue](https://img.shields.io/badge/Vue-3-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
-[![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
-[![SQLite](https://img.shields.io/badge/SQLite-3-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![GitHub Stars](https://img.shields.io/github/stars/HuangZC0419/Label-fast?style=social)](https://github.com/HuangZC0419/Label-fast)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](#)
+[![Offline Ready](https://img.shields.io/badge/Offline-100%25-brightgreen)](#)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/HuangZC0419/Label-fast/pulls)
 
 [简体中文](README.md) | [English](README_en.md)
 
@@ -19,10 +17,40 @@
 
 ---
 
+> **Label-Fast（数据标注与分类工具）** 是一套可完全离线运行的**开源数据标注平台**，覆盖
+> **文本 NER 与关系抽取、图像框选与 VQA、LLM 问答语料、PDF/OCR 文档混合标注、国标分类、
+> RoBERTa-CRF 模型标注与训练**。内网、涉密与断网环境开箱即用。
+>
+> **快速开始**：双击根目录 `start.bat`（`start.bat --check` 只看端口），浏览器打开窗口打印的前端地址即可。
+
+## ✨ 为什么选择 Label-Fast
+
+| 亮点 | 说明 |
+| --- | --- |
+| 🖥️ **一键启动** | 双击 `start.bat` 拉起全部 7 个服务；端口占用自动顺延，Windows Terminal 多标签展示 |
+| 🔌 **完全离线** | OCR 模型、训练权重、前端静态资源全部本地化，无外部 CDN / 云 API 依赖 |
+| 🧩 **六合一平台** | 文本 / 图像 / 问答 / 混合 / 模型 / 分类六个模块，统一登录鉴权与项目管理 |
+| 📄 **文档级标注** | PDF / 图片经 MinerU 转 Markdown，标注实体、关系、表格、图片并多格式导出 |
+| 🤖 **标注训练闭环** | RoBERTa-CRF 的 NER 训练、评估、推理，可直接消费标注结果 |
+| 🇨🇳 **中文友好** | 中文界面与文档，针对国标 / 航标场景优化 OCR 与分类流程 |
+
+## 目录
+
+- [功能一览](#功能一览)
+- [系统架构](#系统架构)
+- [目录结构](#目录结构)
+- [快速开始](#快速开始)
+- [数据与模型（不进入 git）](#数据与模型不进入-git)
+- [开发文档](#开发文档)
+- [常见问题](#常见问题)
+- [支持项目](#支持项目)
+- [约定](#约定)
+
 ## 项目简介
 
-数据标注与分类工具（网络代号 **Label-Fast**）是一套**完全离线运行**的数据加工平台，
-把六类标注 / 分类能力整合在一个统一入口下：
+数据标注与分类工具（网络代号 **Label-Fast**，GitHub：
+[`HuangZC0419/Label-fast`](https://github.com/HuangZC0419/Label-fast)）是一套**完全离线运行**的
+**数据标注与分类平台**，把六类标注 / 分类能力整合在一个统一入口下：
 
 - **文本标注**：命名实体识别（NER）与实体关系抽取；
 - **图像标注**：矩形框标注与图像问答（VQA）语料生成；
@@ -206,6 +234,15 @@ A：可以。把 `start.bat` 中的 `MINERU_DEVICE_MODE` 改为 `cpu` 即可，O
 **Q：局域网其他电脑如何访问？**
 A：前端以 `server.host: '0.0.0.0'` 启动，同一网段内访问 `http://<本机IP>:<前端端口>` 即可；
 所有接口请求由本机 Vite 代理转发，无需额外放通后端端口。
+
+## 支持项目
+
+如果 Label-Fast 对你的数据标注、模型训练或内部工具有帮助，欢迎**给一个 Star ⭐** ——
+这是对项目持续维护最直接的鼓励。也欢迎通过 Issue 反馈问题、提交 PR 贡献代码。
+
+- 项目主页：<https://github.com/HuangZC0419/Label-fast>
+- 问题反馈：<https://github.com/HuangZC0419/Label-fast/issues>
+- 英文说明：[README_en.md](README_en.md)
 
 ## 约定
 
