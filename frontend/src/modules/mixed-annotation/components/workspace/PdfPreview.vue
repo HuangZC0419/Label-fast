@@ -106,8 +106,6 @@ interface PdfPageEntry {
   rendered: boolean
   renderedScale: number
   visible: boolean
-  /** 最近浏览过的页面保留在有限缓存池中，超出上限时自动回收显存。 */
-  cached: boolean
   renderError: string
 }
 
@@ -143,16 +141,13 @@ const canvasElements = new Map<number, HTMLCanvasElement>()
 const renderTasks = new Map<number, RenderTask>()
 /** 每页渲染代次：取消或缩放后用来丢弃过期结果。 */
 const renderTokens = new Map<number, number>()
-/** 等待进入渲染并发池的页码集合。 */
-const pendingPages = new Set<number>()
-/** 已完成渲染页面的 LRU 访问顺序（页码从旧到新）。 */
-const cachedPageOrder: number[] = []
+/** 已排队等待 canvas 挂载的页码，避免同一页重复排队。 */
+const queuedPages = new Set<number>()
 
 let pageObserver: IntersectionObserver | null = null
 let loadToken = 0
 let layoutTimer: ReturnType<typeof setTimeout> | null = null
 let rerenderTimer: ReturnType<typeof setTimeout> | null = null
-let postMountTimer: ReturnType<typeof setTimeout> | null = null
 let scrollRaf = 0
 let resizeObserver: ResizeObserver | null = null
 /** 程序化滚动的抑制标志：setScrollRatio 后的下一帧前不再上报自身滚动。 */
@@ -178,17 +173,6 @@ interface FigureOverlayItem {
 const CAPTURE_DPI = 200
 const MAX_CAPTURE_EDGE = 8192
 const MAX_CAPTURE_AREA = 32_000_000
-/** 屏幕预览单页 canvas 尺寸与总像素上限，防止超出浏览器 2D 画布显存配额导致静默白页。 */
-const MAX_PREVIEW_CANVAS_EDGE = 4096
-const MAX_PREVIEW_CANVAS_AREA = 16_777_216
-/** 离屏最多缓存多少页已绘制 canvas；超出时按 LRU 释放最旧页显存。 */
-const MAX_CACHED_OFFSCREEN_PAGES = 12
-/** 同时进行的 PDF.js 页面渲染任务数上限，避免滚动经过的大量页堵死单线程 Worker。 */
-const MAX_CONCURRENT_RENDERS = 2
-/** 视口上下预加载缓冲像素。 */
-const VIEWPORT_PRELOAD_PX = 600
-/** 读取页面基础尺寸时的并发批次大小。 */
-const PAGE_METADATA_CONCURRENCY = 8
 const PREVIEW_MAX_EDGE = 720
 const MIN_SELECTION_PX = 6
 const PAGE_GAP = 18
@@ -302,19 +286,6 @@ const selectionBoxStyle = computed<Record<string, string>>(() => {
    加载与销毁
    ============================================================ */
 
-function buildPdfjsAssetUrls(): {
-  cMapUrl: string
-  standardFontDataUrl: string
-} {
-  const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const basePath = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/')
-  const prefix = `${origin}${basePath}pdfjs/`
-  return {
-    cMapUrl: `${prefix}cmaps/`,
-    standardFontDataUrl: `${prefix}standard_fonts/`,
-  }
-}
-
 async function loadSource(): Promise<void> {
   const token = ++loadToken
   await teardownDocument()
@@ -343,21 +314,10 @@ async function loadSource(): Promise<void> {
     if (token !== loadToken) return
 
     containerWidth.value = measureContainerWidth()
-    const { cMapUrl, standardFontDataUrl } = buildPdfjsAssetUrls()
 
-    // 关键可靠性配置：
-    // 1. 注入本地离线 cMapUrl 与 standardFontDataUrl，解决国标 PDF 非内嵌中文字体/符号字体缺字白页；
-    // 2. disableRange: true 使用单条 HTTP 流式连接拉取整个 PDF，避免默认 64KB Range 分片请求风暴
-    //    穿过本地代理时偶发超时导致个别页面永久空白；
-    // 3. isImageDecoderSupported: false 规避 Chromium ImageDecoder 对特殊色彩空间扫描图渲染空白的问题。
     const task = pdfjs.getDocument({
       url: sourceUrl.value,
-      cMapUrl,
-      cMapPacked: true,
-      standardFontDataUrl,
-      useSystemFonts: true,
-      isImageDecoderSupported: false,
-      disableRange: true,
+      isEvalSupported: false,
     })
     loadingTask = task
     const document = await task.promise
@@ -375,16 +335,7 @@ async function loadSource(): Promise<void> {
     await nextTick()
     if (token !== loadToken) return
     setupPageObserver()
-    syncVisiblePagesByGeometry()
     updateActivePage()
-
-    // 面板挂载带 220ms 位移动画且可能伴随滚动条出现，动画结束后再兜底核对一次宽度与可见页。
-    postMountTimer = setTimeout(() => {
-      postMountTimer = null
-      if (token !== loadToken) return
-      void applyLayoutUpdate()
-      syncVisiblePagesByGeometry()
-    }, 260)
   } catch (cause) {
     if (token === loadToken && !isCancellation(cause)) {
       error.value = formatError(cause)
@@ -395,37 +346,26 @@ async function loadSource(): Promise<void> {
   }
 }
 
-/** 分批并发读取所有页的 scale=1 尺寸，生成连续滚动所需的占位条目。 */
+/** 读取所有页的 scale=1 尺寸，生成连续滚动所需的占位条目。 */
 async function buildPageEntries(
   document: PDFDocumentProxy,
   token: number,
 ): Promise<void> {
-  const total = document.numPages
-  const entries: PdfPageEntry[] = new Array(total)
-  for (let start = 1; start <= total; start += PAGE_METADATA_CONCURRENCY) {
-    const end = Math.min(total, start + PAGE_METADATA_CONCURRENCY - 1)
-    const batch: Promise<void>[] = []
-    for (let pageNumber = start; pageNumber <= end; pageNumber += 1) {
-      batch.push(
-        document.getPage(pageNumber).then((proxy) => {
-          if (token !== loadToken) return
-          const viewport = proxy.getViewport({ scale: 1 })
-          pageProxies.set(pageNumber, proxy)
-          entries[pageNumber - 1] = {
-            page: pageNumber,
-            widthPt: viewport.width,
-            heightPt: viewport.height,
-            rendered: false,
-            renderedScale: 0,
-            visible: false,
-            cached: false,
-            renderError: '',
-          }
-        }),
-      )
-    }
-    await Promise.all(batch)
+  const entries: PdfPageEntry[] = []
+  for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
+    const proxy = await document.getPage(pageNumber)
     if (token !== loadToken) return
+    const viewport = proxy.getViewport({ scale: 1 })
+    pageProxies.set(pageNumber, proxy)
+    entries.push({
+      page: pageNumber,
+      widthPt: viewport.width,
+      heightPt: viewport.height,
+      rendered: false,
+      renderedScale: 0,
+      visible: false,
+      renderError: '',
+    })
   }
   pages.value = entries
 }
@@ -437,10 +377,6 @@ async function teardownDocument(): Promise<void> {
     clearTimeout(rerenderTimer)
     rerenderTimer = null
   }
-  if (postMountTimer) {
-    clearTimeout(postMountTimer)
-    postMountTimer = null
-  }
   for (const task of renderTasks.values()) {
     try {
       task.cancel()
@@ -448,14 +384,9 @@ async function teardownDocument(): Promise<void> {
       // 渲染任务已经结束时 cancel 会抛错，忽略即可。
     }
   }
-  for (const canvas of canvasElements.values()) {
-    canvas.width = 0
-    canvas.height = 0
-  }
   renderTasks.clear()
   renderTokens.clear()
-  pendingPages.clear()
-  cachedPageOrder.length = 0
+  queuedPages.clear()
   pageProxies.clear()
   pageElements.clear()
   canvasElements.clear()
@@ -486,7 +417,7 @@ async function teardownDocument(): Promise<void> {
 }
 
 /* ============================================================
-   页面尺寸、双缓冲渲染与显存回收
+   页面尺寸与渲染
    ============================================================ */
 
 function measureContainerWidth(): number {
@@ -508,347 +439,101 @@ function pageStageStyle(entry: PdfPageEntry): Record<string, string> {
   }
 }
 
-function needsPageRender(entry: PdfPageEntry): boolean {
-  const canvas = canvasElements.get(entry.page)
-  if (!canvas || canvas.width <= 0 || canvas.height <= 0) return true
-  if (!entry.rendered) return true
-  return Math.abs(entry.renderedScale - pageScale(entry)) >= 0.002
-}
-
-function touchCachedPage(pageNumber: number): void {
-  const existingIndex = cachedPageOrder.indexOf(pageNumber)
-  if (existingIndex >= 0) cachedPageOrder.splice(existingIndex, 1)
-  cachedPageOrder.push(pageNumber)
-}
-
-function removeCachedPage(pageNumber: number): void {
-  const existingIndex = cachedPageOrder.indexOf(pageNumber)
-  if (existingIndex >= 0) cachedPageOrder.splice(existingIndex, 1)
-}
-
-/**
- * 回收超出上限的离屏页面画布：
- * 多页国标 PDF（30–100 页）若保留全部高分屏 canvas，会触发浏览器单页签 2D 画布显存上限，
- * 导致后续页面分配纹理静默失败并一直显示纯白。这里保留视口内全部页面 + 最近 12 页离屏缓存。
- */
-function evictExcessCanvases(): void {
-  const offscreenCached = cachedPageOrder.filter((pageNumber) => {
-    const entry = pages.value[pageNumber - 1]
-    return Boolean(entry && entry.cached && !entry.visible && !renderTasks.has(pageNumber))
-  })
-  if (offscreenCached.length <= MAX_CACHED_OFFSCREEN_PAGES) return
-
-  const toEvictCount = offscreenCached.length - MAX_CACHED_OFFSCREEN_PAGES
-  const victims = offscreenCached.slice(0, toEvictCount)
-  for (const pageNumber of victims) {
-    removeCachedPage(pageNumber)
-    const entry = pages.value[pageNumber - 1]
-    const canvas = canvasElements.get(pageNumber)
-    if (canvas) {
-      canvas.width = 0
-      canvas.height = 0
-    }
-    if (entry) {
-      entry.cached = false
-      entry.rendered = false
-      entry.renderedScale = 0
-    }
-    try {
-      pageProxies.get(pageNumber)?.cleanup()
-    } catch {
-      // cleanup 仅做内存释放，失败不影响后续重渲染。
-    }
-  }
-}
-
-function cancelPageRender(pageNumber: number): void {
-  const running = renderTasks.get(pageNumber)
-  if (!running) return
-  renderTokens.set(pageNumber, (renderTokens.get(pageNumber) ?? 0) + 1)
-  try {
-    running.cancel()
-  } catch {
-    // 已结束的任务忽略。
-  }
-  renderTasks.delete(pageNumber)
-}
-
-function pickNextPendingPage(): number | null {
-  let bestPage: number | null = null
-  let bestDistance = Number.POSITIVE_INFINITY
-
-  for (const pageNumber of Array.from(pendingPages)) {
-    const entry = pages.value[pageNumber - 1]
-    if (!entry || !entry.visible) {
-      pendingPages.delete(pageNumber)
-      continue
-    }
-    if (renderTasks.has(pageNumber)) continue
-    if (!canvasElements.get(pageNumber)) continue
-    if (!needsPageRender(entry)) {
-      pendingPages.delete(pageNumber)
-      touchCachedPage(pageNumber)
-      continue
-    }
-    const distance = Math.abs(pageNumber - activePage.value)
-    if (distance < bestDistance) {
-      bestDistance = distance
-      bestPage = pageNumber
-    }
-  }
-  return bestPage
-}
-
-function drainRenderQueue(): void {
-  if (!pdfDocument || !isPdf.value) return
-  while (renderTasks.size < MAX_CONCURRENT_RENDERS) {
-    const nextPage = pickNextPendingPage()
-    if (nextPage === null) break
-    pendingPages.delete(nextPage)
-    void runPageRender(nextPage)
-  }
-}
-
-/**
- * 双缓冲渲染单页：
- * 先在独立离屏 bufferCanvas 完成 PDF.js 绘制，成功后再一次性拷贝到屏幕 canvas。
- * 这样在缩放/尺寸微调或中途滚动取消时，绝不会出现“先把屏幕画布清空成白板、随后任务取消导致永久空白”的竞态。
- */
-async function runPageRender(pageNumber: number): Promise<void> {
+async function renderPage(entry: PdfPageEntry): Promise<void> {
   const document = pdfDocument
-  const entry = pages.value[pageNumber - 1]
-  if (!document || !isPdf.value || !entry || !entry.visible) return
+  if (!document || !isPdf.value || !entry.visible) return
 
-  const screenCanvas = canvasElements.get(pageNumber)
-  if (!screenCanvas) return
-  if (!needsPageRender(entry)) {
-    touchCachedPage(pageNumber)
-    return
-  }
+  const canvas = canvasElements.get(entry.page)
+  if (!canvas) return
 
-  let page = pageProxies.get(pageNumber)
-  if (!page) {
-    try {
-      page = await document.getPage(pageNumber)
-      if (pdfDocument !== document) return
-      pageProxies.set(pageNumber, page)
-    } catch (cause) {
-      entry.renderError = formatError(cause)
-      return
-    }
-  }
-
-  cancelPageRender(pageNumber)
   const scale = pageScale(entry)
-  const token = (renderTokens.get(pageNumber) ?? 0) + 1
-  renderTokens.set(pageNumber, token)
+  if (entry.rendered && Math.abs(entry.renderedScale - scale) < 0.001) return
+
+  const page = pageProxies.get(entry.page)
+  if (!page) return
+
+  const token = (renderTokens.get(entry.page) ?? 0) + 1
+  renderTokens.set(entry.page, token)
+
+  const previous = renderTasks.get(entry.page)
+  if (previous) {
+    try {
+      previous.cancel()
+    } catch {
+      // 已结束的任务忽略。
+    }
+    renderTasks.delete(entry.page)
+  }
 
   const viewport = page.getViewport({ scale })
-  const rawRatio = Math.min(window.devicePixelRatio || 1, 2)
-  const maxRatioByEdge = Math.min(
-    MAX_PREVIEW_CANVAS_EDGE / Math.max(1, viewport.width),
-    MAX_PREVIEW_CANVAS_EDGE / Math.max(1, viewport.height),
-  )
-  const maxRatioByArea = Math.sqrt(
-    MAX_PREVIEW_CANVAS_AREA / Math.max(1, viewport.width * viewport.height),
-  )
-  const ratio = Math.max(0.5, Math.min(rawRatio, maxRatioByEdge, maxRatioByArea))
-  const targetWidth = Math.max(1, Math.floor(viewport.width * ratio))
-  const targetHeight = Math.max(1, Math.floor(viewport.height * ratio))
-
-  const bufferCanvas = globalThis.document.createElement('canvas')
-  bufferCanvas.width = targetWidth
-  bufferCanvas.height = targetHeight
-  const bufferContext = bufferCanvas.getContext('2d', { alpha: false })
-  if (!bufferContext) {
-    bufferCanvas.width = 0
-    bufferCanvas.height = 0
+  const context = canvas.getContext('2d', { alpha: false })
+  if (!context) {
     entry.renderError = '当前浏览器无法创建画布上下文'
     return
   }
 
-  bufferContext.fillStyle = '#ffffff'
-  bufferContext.fillRect(0, 0, targetWidth, targetHeight)
+  const ratio = Math.min(window.devicePixelRatio || 1, 2)
+  canvas.width = Math.max(1, Math.floor(viewport.width * ratio))
+  canvas.height = Math.max(1, Math.floor(viewport.height * ratio))
+
+  context.save()
+  context.fillStyle = '#ffffff'
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.restore()
 
   const task = page.render({
-    canvasContext: bufferContext,
+    canvasContext: context,
     viewport,
     transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : undefined,
   })
-  renderTasks.set(pageNumber, task)
+  renderTasks.set(entry.page, task)
 
   try {
     await task.promise
-    if (pdfDocument !== document || renderTokens.get(pageNumber) !== token) return
-
-    const liveEntry = pages.value[pageNumber - 1]
-    const liveCanvas = canvasElements.get(pageNumber)
-    if (!liveEntry || !liveCanvas || !liveEntry.visible) return
-
-    const liveContext = liveCanvas.getContext('2d', { alpha: false })
-    if (!liveContext) {
-      liveEntry.renderError = '当前浏览器无法创建画布上下文'
-      return
-    }
-    liveCanvas.width = targetWidth
-    liveCanvas.height = targetHeight
-    liveContext.drawImage(bufferCanvas, 0, 0)
-
-    liveEntry.rendered = true
-    liveEntry.renderedScale = scale
-    liveEntry.cached = true
-    liveEntry.renderError = ''
-    touchCachedPage(pageNumber)
-    evictExcessCanvases()
+    if (renderTokens.get(entry.page) !== token) return
+    entry.rendered = true
+    entry.renderedScale = scale
+    entry.renderError = ''
   } catch (cause) {
-    const liveEntry = pages.value[pageNumber - 1]
-    if (
-      liveEntry &&
-      pdfDocument === document &&
-      renderTokens.get(pageNumber) === token &&
-      !isCancellation(cause)
-    ) {
-      liveEntry.renderError = formatError(cause)
+    if (renderTokens.get(entry.page) === token && !isCancellation(cause)) {
+      entry.renderError = formatError(cause)
     }
   } finally {
-    bufferCanvas.width = 0
-    bufferCanvas.height = 0
-    if (renderTasks.get(pageNumber) === task) {
-      renderTasks.delete(pageNumber)
-    }
-    if (pdfDocument === document) {
-      const liveEntry = pages.value[pageNumber - 1]
-      // 若页面仍在视口内但刚才因缩放或并发切换未完成当前比例绘制，自动补排一次，杜绝遗留白页。
-      if (
-        liveEntry &&
-        liveEntry.visible &&
-        !liveEntry.renderError &&
-        needsPageRender(liveEntry) &&
-        !renderTasks.has(pageNumber)
-      ) {
-        pendingPages.add(pageNumber)
-      }
-      drainRenderQueue()
-    }
+    if (renderTasks.get(entry.page) === task) renderTasks.delete(entry.page)
   }
 }
 
 function setPageElement(page: number, element: unknown): void {
-  if (element instanceof HTMLElement) {
-    pageElements.set(page, element)
-    pageObserver?.observe(element)
-  } else {
-    const previous = pageElements.get(page)
-    if (previous) pageObserver?.unobserve(previous)
-    pageElements.delete(page)
-  }
+  if (element instanceof HTMLElement) pageElements.set(page, element)
+  else pageElements.delete(page)
 }
 
 function setCanvasElement(page: number, element: unknown): void {
-  if (element instanceof HTMLCanvasElement) {
-    canvasElements.set(page, element)
-    const entry = pages.value[page - 1]
-    if (entry && entry.visible && needsPageRender(entry)) {
-      pendingPages.add(page)
-      drainRenderQueue()
-    }
-    return
-  }
-
-  canvasElements.delete(page)
-  pendingPages.delete(page)
-  cancelPageRender(page)
-  const entry = pages.value[page - 1]
-  if (entry) {
-    entry.rendered = false
-    entry.renderedScale = 0
-  }
+  if (element instanceof HTMLCanvasElement) canvasElements.set(page, element)
+  else canvasElements.delete(page)
 }
 
 /**
- * 懒渲染调度：
- * 同时在当前同步帧与 nextTick 触发队列消费，并与 setCanvasElement 挂载回调双向兜底，
- * 确保首次挂载或快速跳转时绝不会因为 ref 尚未就绪而漏掉渲染。
+ * 懒渲染调度：canvas 通过 v-if 只在页面进入视口附近或已经渲染过时创建，
+ * 因此首次看到某页时要等 DOM 挂载后才能拿到 canvas。
  */
-function queuePageRender(entryOrPage: PdfPageEntry | number): void {
-  const pageNumber = typeof entryOrPage === 'number' ? entryOrPage : entryOrPage.page
-  const entry = pages.value[pageNumber - 1]
-  if (!entry || !entry.visible) return
-  if (!needsPageRender(entry) && !entry.renderError) {
-    touchCachedPage(pageNumber)
-    return
-  }
-  // 若正在以旧比例渲染，取消旧任务以便按最新比例重排。
-  if (renderTasks.has(pageNumber) && Math.abs(entry.renderedScale - pageScale(entry)) >= 0.002) {
-    cancelPageRender(pageNumber)
-  }
-  pendingPages.add(pageNumber)
-  drainRenderQueue()
+function queuePageRender(entry: PdfPageEntry): void {
+  if (!entry.visible) return
+  if (queuedPages.has(entry.page)) return
+  queuedPages.add(entry.page)
   void nextTick(() => {
-    drainRenderQueue()
+    queuedPages.delete(entry.page)
+    if (entry.visible) void renderPage(entry)
   })
 }
 
-function retryPageRender(pageNumber: number): void {
-  const entry = pages.value[pageNumber - 1]
-  if (!entry) return
-  entry.renderError = ''
-  entry.rendered = false
-  entry.renderedScale = 0
-  entry.visible = true
-  queuePageRender(pageNumber)
-}
-
 /* ============================================================
-   IntersectionObserver 懒渲染 + 几何视口兜底
+   IntersectionObserver 懒渲染
    ============================================================ */
 
 function disconnectPageObserver(): void {
   pageObserver?.disconnect()
   pageObserver = null
-}
-
-/**
- * 基于滚动容器几何坐标的可见页兜底同步：
- * 规避面板入场位移动画（transform）、瞬时程序化跳转或极端布局下 IntersectionObserver 漏报。
- */
-function syncVisiblePagesByGeometry(): void {
-  const root = scrollRef.value
-  if (!root || !isPdf.value || !pages.value.length) return
-  const viewHeight = root.clientHeight
-  if (viewHeight <= 0) return
-
-  const minTop = root.scrollTop - VIEWPORT_PRELOAD_PX
-  const maxBottom = root.scrollTop + viewHeight + VIEWPORT_PRELOAD_PX
-  const leaveMargin = Math.round(VIEWPORT_PRELOAD_PX * 1.25)
-  const leaveTop = root.scrollTop - leaveMargin
-  const leaveBottom = root.scrollTop + viewHeight + leaveMargin
-  let leftAny = false
-
-  for (const entry of pages.value) {
-    const element = pageElements.get(entry.page)
-    if (!element) continue
-    const top = element.offsetTop
-    const bottom = top + element.offsetHeight
-    if (bottom >= minTop && top <= maxBottom) {
-      if (!entry.visible) entry.visible = true
-      if (needsPageRender(entry) && !entry.renderError) {
-        queuePageRender(entry.page)
-      }
-    } else if (entry.visible && (bottom < leaveTop || top > leaveBottom)) {
-      entry.visible = false
-      pendingPages.delete(entry.page)
-      if (renderTasks.has(entry.page)) {
-        cancelPageRender(entry.page)
-        leftAny = true
-      }
-      if (!entry.rendered) {
-        entry.cached = false
-      }
-    }
-  }
-  if (leftAny) drainRenderQueue()
-  evictExcessCanvases()
 }
 
 function setupPageObserver(): void {
@@ -857,16 +542,16 @@ function setupPageObserver(): void {
   if (!root) return
 
   if (typeof IntersectionObserver === 'undefined') {
-    pages.value.slice(0, 3).forEach((entry) => {
+    // 极旧环境退化为渲染首屏两页，至少保证可截图。
+    pages.value.slice(0, 2).forEach((entry) => {
       entry.visible = true
-      queuePageRender(entry.page)
+      queuePageRender(entry)
     })
     return
   }
 
   pageObserver = new IntersectionObserver(
     (records) => {
-      let leftAny = false
       for (const record of records) {
         const target = record.target as HTMLElement
         const page = Number(target.dataset.page)
@@ -874,26 +559,12 @@ function setupPageObserver(): void {
         const entry = pages.value[page - 1]
         if (!entry) continue
         entry.visible = record.isIntersecting
-        if (record.isIntersecting) {
-          queuePageRender(entry.page)
-        } else {
-          pendingPages.delete(page)
-          // 滑出预加载区的未完成渲染立即取消，把 Worker 让给当前视口内的页。
-          if (renderTasks.has(page)) {
-            cancelPageRender(page)
-            leftAny = true
-          }
-          if (!entry.rendered) {
-            entry.cached = false
-          }
-        }
+        if (record.isIntersecting) queuePageRender(entry)
       }
-      if (leftAny) drainRenderQueue()
-      evictExcessCanvases()
     },
     {
       root,
-      rootMargin: `${VIEWPORT_PRELOAD_PX}px 0px`,
+      rootMargin: '300px 0px',
       threshold: 0,
     },
   )
@@ -974,15 +645,14 @@ function fitWidth(): void {
   void setZoom(1)
 }
 
-/** 缩放 / 尺寸变化后，只重渲染当前可见页；其余缓存页进入视口时按新比例自动补齐。 */
+/** 缩放 / 尺寸变化后，只重渲染当前可见的已渲染页；其余页进入视口时自行补齐。 */
 function scheduleVisibleRerender(delay = 120): void {
   if (rerenderTimer) clearTimeout(rerenderTimer)
   rerenderTimer = setTimeout(() => {
     rerenderTimer = null
     if (!isPdf.value) return
-    syncVisiblePagesByGeometry()
     for (const entry of pages.value) {
-      if (entry.visible) queuePageRender(entry.page)
+      if (entry.visible) queuePageRender(entry)
     }
   }, delay)
 }
@@ -998,10 +668,7 @@ function scheduleLayoutUpdate(): void {
 async function applyLayoutUpdate(): Promise<void> {
   if (!isPdf.value || !pdfReady.value) return
   const width = measureContainerWidth()
-  if (Math.abs(width - containerWidth.value) < 0.5) {
-    syncVisiblePagesByGeometry()
-    return
-  }
+  if (Math.abs(width - containerWidth.value) < 0.5) return
 
   const anchor = captureScrollAnchor()
   containerWidth.value = width
@@ -1043,13 +710,12 @@ function suppressOwnScroll(): void {
 function handleScroll(): void {
   const root = scrollRef.value
   if (!root) return
-  // 程序化滚动的 scroll 事件在事件阶段跳过上报；页码指示与可见页兜底仍需更新。
+  // 程序化滚动的 scroll 事件在事件阶段跳过上报；页码指示仍需更新。
   const programmatic = ignoringScroll
   if (scrollRaf) return
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0
     updateActivePage()
-    syncVisiblePagesByGeometry()
     if (programmatic) return
     emit('scroll-state', scrollRatioOf(root))
   })
@@ -1065,8 +731,6 @@ function setScrollRatio(ratio: number): void {
   if (Math.abs(target - root.scrollTop) < 1) return
   suppressOwnScroll()
   root.scrollTop = target
-  updateActivePage()
-  syncVisiblePagesByGeometry()
 }
 
 function getScrollRatio(): number {
@@ -1111,7 +775,6 @@ function scrollToPosition(top: number): void {
   suppressOwnScroll()
   root.scrollTop = target
   updateActivePage()
-  syncVisiblePagesByGeometry()
 }
 
 function updateActivePage(): void {
@@ -1687,18 +1350,12 @@ watch(
   { immediate: true },
 )
 
-watch(scrollRef, (next, prev) => {
-  if (!resizeObserver) return
-  if (prev) resizeObserver.unobserve(prev)
-  if (next) resizeObserver.observe(next)
-})
-
 onMounted(() => {
   window.addEventListener('resize', scheduleLayoutUpdate)
   window.addEventListener('keydown', handleKeydown)
-  if (typeof ResizeObserver !== 'undefined') {
+  if (typeof ResizeObserver !== 'undefined' && scrollRef.value) {
     resizeObserver = new ResizeObserver(scheduleLayoutUpdate)
-    if (scrollRef.value) resizeObserver.observe(scrollRef.value)
+    resizeObserver.observe(scrollRef.value)
   }
 })
 
@@ -1709,8 +1366,6 @@ onBeforeUnmount(() => {
   layoutTimer = null
   if (rerenderTimer) clearTimeout(rerenderTimer)
   rerenderTimer = null
-  if (postMountTimer) clearTimeout(postMountTimer)
-  postMountTimer = null
   if (scrollRaf) cancelAnimationFrame(scrollRaf)
   scrollRaf = 0
   if (suppressRaf) cancelAnimationFrame(suppressRaf)
@@ -1909,7 +1564,7 @@ onBeforeUnmount(() => {
           >
             <div class="page-stage" :style="pageStageStyle(entry)">
               <canvas
-                v-if="entry.visible || entry.cached"
+                v-if="entry.visible || entry.rendered"
                 :ref="(element) => setCanvasElement(entry.page, element)"
                 class="pdf-canvas"
                 :aria-label="`第 ${entry.page} 页`"
@@ -1947,14 +1602,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div v-if="entry.renderError" class="page-note page-note--error">
-                <span>第 {{ entry.page }} 页渲染失败：{{ entry.renderError }}</span>
-                <button
-                  type="button"
-                  class="page-retry-btn"
-                  @click.stop="retryPageRender(entry.page)"
-                >
-                  重试
-                </button>
+                第 {{ entry.page }} 页渲染失败：{{ entry.renderError }}
               </div>
               <div v-else-if="entry.visible && !entry.rendered" class="page-note">
                 正在渲染第 {{ entry.page }} 页…
@@ -2413,27 +2061,8 @@ onBeforeUnmount(() => {
 }
 
 .page-note--error {
-  flex-direction: column;
-  gap: 8px;
-  background: rgba(250, 236, 234, 0.88);
+  background: rgba(250, 236, 234, 0.85);
   color: var(--pp-danger);
-  pointer-events: auto;
-}
-
-.page-retry-btn {
-  padding: 4px 10px;
-  border: 1px solid var(--pp-danger);
-  border-radius: 6px;
-  background: #fff;
-  color: var(--pp-danger);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.page-retry-btn:hover {
-  background: rgba(181, 64, 58, 0.08);
 }
 
 /* 图表矩形与拖框层：百分比定位随画布缩放自动适配。 */
