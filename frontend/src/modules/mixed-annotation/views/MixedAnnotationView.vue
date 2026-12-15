@@ -25,6 +25,7 @@ import {
 import {
   ApiError,
   apiFetch,
+  downloadFileOverlayPdf,
   downloadProjectExcel,
   downloadProjectZip,
   fetchAnnotationSummary,
@@ -33,6 +34,7 @@ import type { AnnotationSummary } from '../api/client'
 import type {
   BatchSummary,
   ConversionOptions,
+  FileSearchItem,
   FileStatus,
   ImportProgress,
   MixedFile,
@@ -132,6 +134,8 @@ const importing = ref(false)
 const scanBusy = ref(false)
 const importProgress = ref<ImportProgress | null>(null)
 const exporting = ref(false)
+/** 当前文件标注版 PDF 生成中（首次后端需先 OCR，可能耗时 30–90 秒）。 */
+const overlayExporting = ref(false)
 /** 「导入」弹窗：上传面板从左侧栏搬到顶栏按钮后面，这里是它的开关。 */
 const importOpen = ref(false)
 /** 「导出 Excel 表单」弹窗：可多选项目，导出期间禁止重复提交。 */
@@ -168,9 +172,13 @@ const pendingLabelRemove = ref<LabelRemovePrompt | null>(null)
 const deleteTargetName = ref('')
 const deleteImpactText = ref('')
 const retryingId = ref<string | null>(null)
+/** 搜索跳转后的临时高亮文件 ID；仅用于文件列表高亮，不影响选中状态。 */
+const searchHighlightId = ref<string | null>(null)
 const notice = ref<Notice | null>(null)
 const workspaceRevision = ref(0)
 let noticeTimer: number | null = null
+/** 搜索跳转高亮复位计时器；重复跳转时先清旧的，避免提前清掉新的高亮。 */
+let searchHighlightTimer: number | null = null
 
 /* 字典保存队列：防抖定时器、串行在途标记与 latest-wins 排队标记。 */
 let dictionaryDebounceTimer: number | null = null
@@ -708,6 +716,77 @@ async function selectFile(id: string): Promise<void> {
   const saved = await workspaceRef.value?.flushSave()
   if (saved === false) return
   selectedFile.value = file
+}
+
+/* ------------------------------------------------------------------ */
+/* 顶栏文件名搜索跳转                                                  */
+/* ------------------------------------------------------------------ */
+
+/** 搜索定位后的临时高亮时长（毫秒）。 */
+const SEARCH_HIGHLIGHT_MS = 4000
+
+function clearSearchHighlightTimer(): void {
+  if (searchHighlightTimer !== null) {
+    window.clearTimeout(searchHighlightTimer)
+    searchHighlightTimer = null
+  }
+}
+
+/**
+ * 响应顶栏搜索结果：切到目标项目 → 在文件列表定位 → 选中 → 临时高亮 4 秒。
+ *
+ * 搜索结果是全局快照，可能因项目拆分/文件删除而过期，也可能切换被导入或保存
+ * 守卫拦截，因此每一步都做结果校验；失败时给出明确提示，绝不静默操作错项目。
+ */
+async function jumpToSearchResult(item: FileSearchItem): Promise<void> {
+  try {
+    // 1. 切换项目。selectProject 在导入/上传/扫描/保存期间会静默 return（无返回值），
+    //    先显式识别这组守卫，只有守卫拦截才由这里提示（其自身不会提示）。
+    if (currentProject.value?.id !== item.project_id) {
+      if (importing.value || uploading.value || scanBusy.value || savingProject.value) {
+        setNotice('error', '未能切换到目标项目（可能正在导入或保存，请稍后重试）')
+        return
+      }
+      await selectProject(item.project_id)
+      if (currentProject.value?.id !== item.project_id) {
+        // 保存失败 / 用户取消时 selectProject 链路已有提示，不重复覆盖；
+        // 但项目已不存在（openProject 找不到摘要会静默返回）时需要兜底提示。
+        if (!projects.value.some((project) => project.id === item.project_id)) {
+          setNotice('error', '未能切换到目标项目（项目可能已被删除）')
+        }
+        return
+      }
+    }
+
+    // 2. 在文件列表里找目标文件；列表可能还是旧快照，找不到时重载一次项目详情。
+    let file = files.value.find((entry) => entry.id === item.file_id)
+    if (!file) {
+      await loadProjectDetail(item.project_id)
+      // 重载期间用户再次切换了项目：放弃旧结果，避免操作到其它项目的列表。
+      if (currentProject.value?.id !== item.project_id) return
+      file = files.value.find((entry) => entry.id === item.file_id)
+    }
+    if (!file) {
+      setNotice('error', '文件不存在或已被删除')
+      return
+    }
+
+    // 3. 选中文件。selectFile 内部先落盘，失败时保持原选中；此时不再高亮，
+    //    工作区已通过自己的提示说明保存失败原因。
+    await selectFile(item.file_id)
+    if (selectedFile.value?.id !== item.file_id) return
+
+    // 4. 临时高亮 4 秒；连续点击不同结果时重置计时器，避免上一个定时器提前熄灯。
+    clearSearchHighlightTimer()
+    searchHighlightId.value = item.file_id
+    searchHighlightTimer = window.setTimeout(() => {
+      searchHighlightId.value = null
+      searchHighlightTimer = null
+    }, SEARCH_HIGHLIGHT_MS)
+  } catch (error) {
+    // selectProject 的 flushSave 等链路理论上可能抛错，兜底为一条提示而非未捕获异常。
+    setNotice('error', messageOf(error))
+  }
 }
 
 async function refreshFiles(): Promise<void> {
@@ -2209,6 +2288,46 @@ async function submitExcelExport(projectIds: string[]): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
+/* 导出标注版 PDF（原 PDF + 标注叠加）                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 把当前文件的标注版 PDF 生成错误转成用户可读文案。
+ * 网络层失败（status 0）给出后端/OCR 提示，其余沿用后端 detail 原文。
+ */
+function overlayPdfErrorMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 0) {
+    return '生成失败：无法连接本地服务或请求被中断，请确认后端与 OCR 服务已启动后重试。'
+  }
+  return messageOf(error)
+}
+
+/** 顶栏入口：对当前选中文件请求标注版 PDF 并下载。 */
+async function exportOverlayPdf(): Promise<void> {
+  const file = selectedFile.value
+  if (!file) {
+    setNotice('error', '请先选择要导出标注版 PDF 的文件。')
+    return
+  }
+  if (file.status !== 'completed') {
+    setNotice('error', '该文件尚未完成转换，无法生成标注版 PDF。')
+    return
+  }
+  // 防重复：按钮生成中已禁用，这里再兜一层，避免键盘回车或并发触发第二个请求。
+  if (overlayExporting.value || exporting.value || exportingExcel.value) return
+
+  overlayExporting.value = true
+  try {
+    await downloadFileOverlayPdf(file.id, file.name)
+    setNotice('success', '标注版 PDF 已生成，已交给浏览器下载，请在浏览器下载栏查看保存位置')
+  } catch (error) {
+    setNotice('error', overlayPdfErrorMessage(error))
+  } finally {
+    overlayExporting.value = false
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* 全局标注统计（左上角信息条）                                        */
 /* ------------------------------------------------------------------ */
 
@@ -2312,6 +2431,8 @@ onUnmounted(() => {
     window.clearTimeout(noticeTimer)
     noticeTimer = null
   }
+  // 搜索跳转高亮计时器在组件卸载后不再有意义，必须清掉避免回写。
+  clearSearchHighlightTimer()
 })
 </script>
 
@@ -2324,6 +2445,7 @@ onUnmounted(() => {
       :file-status-label="fileStatusLabel"
       :exporting="exporting"
       :excel-exporting="exportingExcel"
+      :overlay-exporting="overlayExporting"
       :project-switch-disabled="importing || uploading || scanBusy || savingProject"
       :split-disabled="files.length === 0"
       @select-project="selectProject"
@@ -2333,8 +2455,10 @@ onUnmounted(() => {
       @delete-project="openDeleteDialog"
       @import="openImportDialog"
       @reconvert="openReconvertDialog"
+      @search-jump="jumpToSearchResult"
       @export="exportProject"
       @export-excel="openExcelDialog"
+      @overlay-pdf="exportOverlayPdf"
     >
       <!--
         工作区挂载点：MixedWorkspace 通过 <Teleport to="#mw-toolbar-slot"> 把文件头搬进来。
@@ -2379,6 +2503,7 @@ onUnmounted(() => {
           :loading="filesLoading"
           :retrying-id="retryingId"
           :busy="importing || scanBusy"
+          :search-highlight-id="searchHighlightId"
           @select="selectFile"
           @remove="deleteFile"
           @retry="retryFile"

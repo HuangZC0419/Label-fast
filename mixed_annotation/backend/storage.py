@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
@@ -32,6 +33,16 @@ _LOCK = threading.RLock()
 # blocks、标注读写等）避免每次遍历 files/ 下所有目录。
 # 目录名而非完整路径：项目改名只移动项目目录，文件名不受影响，缓存仍有效。
 _FILE_DIR_CACHE: dict[str, tuple[str, str]] = {}
+
+# 顶栏搜索用的跨项目文件名索引缓存：(生成时刻, PROJECTS_DIR 标识, 条目列表)。
+# 每次请求全量扫描 1300+ 个 meta.json 代价偏高，这里做 5 秒 TTL 的进程内缓存；
+# 以 PROJECTS_DIR 字符串作为 key，测试替换数据目录时不会误用旧数据。
+_SEARCH_CACHE_TTL = 5.0
+_SEARCH_CACHE: tuple[float, str, list[dict[str, Any]]] | None = None
+
+# 文件名归一化时去掉的分隔符：空白、路径分隔符、下划线、连字符及其变体。
+# NFKC 已把全角形式（／＼＿－）映射为半角，这里再覆盖常见 Unicode 连字符。
+_FILENAME_SEPARATORS = re.compile(r"[\s/\\_\-‐‑‒–—―−﹣∕∖]+")
 
 # 批量上传可能在同一秒内完成（utc_now 只有秒精度），因此用纳秒时间戳作为
 # 内部排队序号，保证导入顺序稳定。进程内额外保证严格递增，避免时钟精度
@@ -1206,6 +1217,178 @@ def list_files(project_id: str) -> list[dict[str, Any]]:
     return records
 
 
+# ---------------------------------------------------------------------------
+# 跨项目文件名搜索
+# ---------------------------------------------------------------------------
+
+
+def _normalize_filename(value: str) -> str:
+    """文件名/查询归一化：NFKC、转小写、去掉空白与分隔符。
+
+    使 ``GB_T 33061.1-2016``、``GB/T 33061.1-2016``、``gb-t-33061.1``
+    都归一为同一形式（``gbt33061.12016``），扩展名的点保留不变。
+    """
+
+    text = unicodedata.normalize("NFKC", str(value or "")).lower()
+    return _FILENAME_SEPARATORS.sub("", text)
+
+
+def _search_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _collect_search_entries() -> list[dict[str, Any]]:
+    """扫描所有项目的 files/*/meta.json，返回可供匹配的扁平条目。
+
+    只读扫描（单个损坏 meta 跳过）；``uploading`` 是上传写入中的内部状态，
+    与 ``GET /api/projects/{id}`` 一致，对前端不可见，这里直接过滤。
+    调用方需持有 ``_LOCK`` 或接受与写入并发的最终一致视图。
+    """
+
+    entries: list[dict[str, Any]] = []
+    for record in _load_index()["projects"]:
+        if not isinstance(record, dict):
+            continue
+        project_id = record.get("id")
+        if not project_id:
+            continue
+        pid = str(project_id)
+        project_name = str(record.get("name") or "")
+        files_dir = _project_dir_for_record(record) / "files"
+        if not files_dir.is_dir():
+            continue
+        for child in files_dir.iterdir():
+            if not child.is_dir():
+                continue
+            meta_path = child / "meta.json"
+            if not meta_path.is_file():
+                continue
+            meta = _read_json_for_scan(meta_path, None)
+            if not isinstance(meta, dict):
+                continue
+            if meta.get("status") == "uploading":
+                continue
+            file_id = meta.get("id")
+            if not isinstance(file_id, str) or not file_id:
+                continue
+            file_name = str(meta.get("name") or meta.get("source_filename") or "")
+            entries.append(
+                {
+                    "project_id": pid,
+                    "project_name": project_name,
+                    "file_id": file_id,
+                    "file_name": file_name,
+                    "status": str(meta.get("status") or ""),
+                    "page_count": _search_int(meta.get("page_count")),
+                    "progress": _search_int(meta.get("progress")),
+                    "updated_at": str(meta.get("updated_at") or ""),
+                    "normalized": _normalize_filename(file_name),
+                }
+            )
+    return entries
+
+
+def _search_entries() -> list[dict[str, Any]]:
+    """带 TTL 的跨项目文件名索引读取。"""
+
+    global _SEARCH_CACHE
+    key = str(PROJECTS_DIR)
+    now = time.monotonic()
+    with _LOCK:
+        cached = _SEARCH_CACHE
+        if (
+            cached is not None
+            and cached[1] == key
+            and (now - cached[0]) < _SEARCH_CACHE_TTL
+        ):
+            return cached[2]
+        entries = _collect_search_entries()
+        _SEARCH_CACHE = (now, key, entries)
+        return entries
+
+
+def reset_search_cache() -> None:
+    """清空文件名搜索索引缓存（测试或需要立即看到写入结果时调用）。"""
+
+    global _SEARCH_CACHE
+    with _LOCK:
+        _SEARCH_CACHE = None
+
+
+def search_files(query: str, limit: int = 20) -> dict[str, Any]:
+    """按文件名跨项目搜索可见文件。
+
+    语义：查询按空白拆词，每个词归一化后都必须出现在归一化文件名中
+    （AND）；结果按「完全相等 > 前缀匹配 > 子串（位置靠前优先）> 其余」
+    排序，同级按 page_count 降序、updated_at 降序、file_name 升序。
+
+    返回 ``{"query", "total", "items"}``；``total`` 为过滤后的命中总数，
+    ``items`` 截取前 ``limit`` 条（limit 收敛到 1-100）。
+    """
+
+    query_text = str(query or "")
+    raw_tokens = query_text.split()
+    try:
+        parsed_limit = int(limit)
+    except (TypeError, ValueError):
+        parsed_limit = 20
+    safe_limit = max(1, min(parsed_limit, 100))
+    empty_result = {"query": query_text, "total": 0, "items": []}
+
+    if not raw_tokens:
+        return empty_result
+    tokens = [_normalize_filename(token) for token in raw_tokens]
+    tokens = [token for token in tokens if token]
+    if not tokens:
+        return empty_result
+    compact = "".join(tokens)
+
+    ranked: list[tuple[tuple[int, int], dict[str, Any]]] = []
+    for entry in _search_entries():
+        normalized = entry["normalized"]
+        if not all(token in normalized for token in tokens):
+            continue
+        if normalized == compact:
+            rank = (0, 0)
+        elif normalized.startswith(compact):
+            rank = (1, 0)
+        else:
+            position = normalized.find(compact)
+            if position >= 0:
+                rank = (2, position)
+            else:
+                # 词元都存在但不连续（如 "GB X 33061"），按最早出现位置排。
+                rank = (3, min(normalized.find(token) for token in tokens))
+        ranked.append((rank, entry))
+    if not ranked:
+        return empty_result
+
+    # 多轮稳定排序：先按最后的次要键排，最后按相关度排（后执行的优先级更高）。
+    ranked.sort(key=lambda pair: pair[1]["file_name"])
+    ranked.sort(key=lambda pair: pair[1]["updated_at"], reverse=True)
+    ranked.sort(key=lambda pair: pair[1]["page_count"], reverse=True)
+    ranked.sort(key=lambda pair: pair[0])
+
+    total = len(ranked)
+    items = [
+        {
+            "project_id": entry["project_id"],
+            "project_name": entry["project_name"],
+            "file_id": entry["file_id"],
+            "file_name": entry["file_name"],
+            "status": entry["status"],
+            "page_count": entry["page_count"],
+            "progress": entry["progress"],
+            "updated_at": entry["updated_at"],
+        }
+        for _, entry in ranked[:safe_limit]
+    ]
+    return {"query": query_text, "total": total, "items": items}
+
+
 def _queue_sort_key(meta: dict[str, Any]) -> tuple[int, str, str]:
     """队列排序键：queue_seq 优先，其次 created_at，最后 id 兜底。"""
 
@@ -2217,6 +2400,28 @@ def migrate_project_dirs() -> int:
                     record["dir_name"] = target_name
                     index_dirty = True
                 continue
+
+            # 目标目录已存在且属于同一项目：这是旧 UUID 目录与已迁移中文目录并存的
+            # 历史残留（旧版本升级后空壳未清理）。跳过 rename，避免每次启动都因
+            # FileExistsError 刷错误日志，同时让索引继续指向有效的目标目录。
+            if target_path.is_dir():
+                try:
+                    target_project = _read_json(target_path / "project.json", None)
+                except (ServiceError, OSError):
+                    target_project = None
+                if (
+                    isinstance(target_project, dict)
+                    and str(target_project.get("id") or "") == pid
+                ):
+                    logger.info(
+                        "项目目录已迁移，跳过旧目录：%s（当前：%s）",
+                        source,
+                        target_path,
+                    )
+                    if record.get("dir_name") != target_name:
+                        record["dir_name"] = target_name
+                        index_dirty = True
+                    continue
 
             previous_dir_name = record.get("dir_name")
             try:

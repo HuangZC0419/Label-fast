@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import type { MixedFile, Project } from '../types'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import type { FileSearchItem, MixedFile, Project } from '../types'
 import ProjectSwitcher from './project/ProjectSwitcher.vue'
+import FileSearch from './project/FileSearch.vue'
 
 /**
- * 混合标注模块头：项目切换器 + 设置菜单 + 工作区插槽 + 导出动作。
+ * 混合标注模块头：项目切换器 + 设置菜单 + 导入/重新 OCR + 文件名搜索 + 工作区插槽 + 导出动作。
  *
  * 项目切换/新建由 ProjectSwitcher 负责；项目设置与删除由独立的「设置」菜单承载。
  * `workspace` 具名插槽用于承载 MixedWorkspace Teleport 过来的文件头
@@ -19,6 +20,8 @@ const props = defineProps<{
   exporting?: boolean
   /** 父组件正在生成标注明细 Excel；用于禁用重复点击并切换按钮文案。 */
   excelExporting?: boolean
+  /** 父组件正在生成当前文件的标注版 PDF（首次可能 30–90 秒）；用于禁用重复点击并切换按钮文案。 */
+  overlayExporting?: boolean
   /** 批量导入/保存期间锁定项目切换，避免写入错误项目。 */
   projectSwitchDisabled?: boolean
   /** 当前项目没有可拆分的文件时禁用「拆分项目」入口。 */
@@ -37,10 +40,37 @@ const emit = defineEmits<{
   import: []
   /** 打开当前文件的「重新 OCR」参数弹窗。 */
   reconvert: []
+  /** 顶栏文件名搜索选中某条结果：由主视图切项目/选文件并高亮。 */
+  'search-jump': [item: FileSearchItem]
   export: []
   /** 打开「导出 Excel 表单」弹窗（可多选项目）。 */
   'export-excel': []
+  /** 导出当前选中文件的标注版 PDF（原 PDF + 标注叠加）。 */
+  'overlay-pdf': []
 }>()
+
+/**
+ * 标注版 PDF 按钮的禁用与提示统一在这里推导：
+ * 未选文件、文件未转换完成、任一导出进行中都会禁用，避免发出必然失败的请求或并发生成。
+ */
+const overlayPdfDisabled = computed(
+  () =>
+    !props.selectedFile ||
+    props.selectedFile.status !== 'completed' ||
+    Boolean(props.exporting) ||
+    Boolean(props.excelExporting) ||
+    Boolean(props.overlayExporting),
+)
+
+const overlayPdfTitle = computed(() => {
+  if (!props.selectedFile) return '请先选择要导出标注版 PDF 的文件'
+  if (props.selectedFile.status !== 'completed') {
+    return '该文件尚未完成转换，暂时无法生成标注版 PDF'
+  }
+  if (props.overlayExporting) return '正在生成标注版 PDF（首次约需 1 分钟），请稍候…'
+  if (props.exporting || props.excelExporting) return '当前有其它导出任务进行中，请稍候再试'
+  return '把当前文件的标注叠加到原始 PDF 上并下载（首次约需 1 分钟）'
+})
 
 type MenuAction = 'settings' | 'split' | 'delete'
 
@@ -210,6 +240,12 @@ onBeforeUnmount(() => {
     </button>
 
     <!--
+      按文件名搜索：跨项目实时匹配，结果点击后由主视图切项目、选中并高亮文件。
+      只抛 search-jump 事件，不直接依赖主视图状态，顶栏保持纯展示 + 转发层。
+    -->
+    <FileSearch @jump="emit('search-jump', $event)" />
+
+    <!--
       工作区插槽：MixedWorkspace 用 Teleport 把「文件标题 + 状态 + 视图控件」
       搬进模块头，让模块头与工作区文件头合并为一行，省掉一整行高度留给标注区。
     -->
@@ -257,6 +293,38 @@ onBeforeUnmount(() => {
           <path d="M6.4 9.8h7.1" />
         </svg>
         {{ excelExporting ? '导出中…' : '导出 Excel 表单' }}
+      </button>
+
+      <!--
+        标注版 PDF：把当前选中文件的标注叠加到原始 PDF 上。
+        使用普通 mx-btn（中性描边），层级低于 Excel 的浅橙描边与 ZIP 的实心主按钮；
+        首次生成后端需先做 OCR，可能耗时 30–90 秒，因此生成中显示 spinner + 「生成中…」。
+      -->
+      <button
+        type="button"
+        class="mx-btn header-overlay-pdf"
+        :disabled="overlayPdfDisabled"
+        :title="overlayPdfTitle"
+        :aria-busy="overlayExporting ? 'true' : 'false'"
+        @click="emit('overlay-pdf')"
+      >
+        <span v-if="overlayExporting" class="spinner spinner-sm" aria-hidden="true" />
+        <svg
+          v-else
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M3.5 2.5h5.2l3.8 3.5v7.5h-9z" />
+          <path d="M8.7 2.5V6h3.8" />
+          <path d="M5.6 9.3h3.2" />
+          <path d="M5.6 11.5h4.8" />
+        </svg>
+        {{ overlayExporting ? '生成中…' : '导出标注版 PDF' }}
       </button>
 
       <button

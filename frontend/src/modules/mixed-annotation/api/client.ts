@@ -4,6 +4,7 @@ import type {
   FigureAnnotation,
   FigureCreatePayload,
   FigureDraftPayload,
+  FileSearchPayload,
 } from '../types'
 
 /**
@@ -163,6 +164,21 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
  */
 export async function fetchBlocks(fileId: string): Promise<BlocksPayload> {
   return apiFetch<BlocksPayload>(`/api/files/${encodeURIComponent(fileId)}/blocks`)
+}
+
+/**
+ * 跨项目按文件名搜索（顶栏即时搜索）。
+ *
+ * 返回结构由后端契约固定：`total` 是全部命中数，`items` 最多 `limit` 条。
+ * 错误语义与其它接口一致：非 2xx 抛 ApiError，message 可直接展示；
+ * 调用方负责防抖与丢弃过期响应，这里不做缓存。
+ */
+export async function searchFiles(query: string, limit = 20): Promise<FileSearchPayload> {
+  const params = new URLSearchParams({
+    q: query,
+    limit: String(limit),
+  })
+  return apiFetch<FileSearchPayload>(`/search/files?${params.toString()}`)
 }
 
 /* ============================================================
@@ -498,13 +514,35 @@ export async function fetchFigures(fileId: string): Promise<FigureAnnotation[]> 
   return Array.isArray(record?.figures) ? record.figures : []
 }
 
-function sanitizeFileName(name: string): string {
+function sanitizeFileName(name: string, fallback = 'project'): string {
   const cleaned = name
     .replace(/[\\/:*?"<>|]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[. ]+$/, '')
-  return cleaned || 'project'
+  return cleaned || fallback
+}
+
+/**
+ * 把 Blob 作为附件触发浏览器下载。
+ *
+ * 三种导出（项目 ZIP / 标注 Excel / 标注版 PDF）共用同一套
+ * blob → objectURL → 临时 `<a>` → 延迟 revoke 流程，
+ * 新增导出时只需准备 Blob 与文件名，避免复制容易写错的 DOM 操作。
+ */
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const objectUrl = URL.createObjectURL(blob)
+  try {
+    const link = document.createElement('a')
+    link.href = objectUrl
+    link.download = fileName
+    link.rel = 'noopener'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+  }
 }
 
 /** 下载项目 ZIP，文件名使用项目名。 */
@@ -524,19 +562,7 @@ export async function downloadProjectZip(projectId: string, projectName: string)
 
   if (!response.ok) throw await toApiError(response)
 
-  const blob = await response.blob()
-  const objectUrl = URL.createObjectURL(blob)
-  try {
-    const link = document.createElement('a')
-    link.href = objectUrl
-    link.download = `${sanitizeFileName(projectName)}.zip`
-    link.rel = 'noopener'
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
-  }
+  triggerBlobDownload(await response.blob(), `${sanitizeFileName(projectName)}.zip`)
 }
 
 /** 两位补零，仅用于文件名时间戳。 */
@@ -582,7 +608,7 @@ function filenameFromDisposition(header: string | null): string | null {
 /**
  * 下载所选项目的标注明细 Excel；文件名带时间戳，避免多次导出互相覆盖。
  *
- * 与 `downloadProjectZip` 保持同一套清理方式：blob → objectURL → 临时 `<a>` → 延迟 revoke。
+ * 下载动作复用 `triggerBlobDownload`（与 ZIP / 标注版 PDF 导出共用同一套清理方式）。
  * 不使用 `apiFetch`，因为它按 JSON 解析响应体。
  */
 export async function downloadProjectExcel(projectIds: string[]): Promise<void> {
@@ -611,19 +637,87 @@ export async function downloadProjectExcel(projectIds: string[]): Promise<void> 
 
   if (!response.ok) throw await toApiError(response)
 
-  const blob = await response.blob()
-  const objectUrl = URL.createObjectURL(blob)
+  const fileName =
+    filenameFromDisposition(response.headers.get('content-disposition')) ??
+    `混合标注标注明细_${timestampForFileName()}.xlsx`
+  triggerBlobDownload(await response.blob(), fileName)
+}
+
+/**
+ * 去掉末尾的 `.pdf` 后缀（大小写不敏感）。
+ * 只删除最后一个后缀，其余 `.` 保留在文件名里，便于保留标准号等原始信息。
+ */
+function stripPdfExtension(fileName: string): string {
+  return fileName.replace(/\.pdf\s*$/i, '')
+}
+
+/**
+ * 仅解析 Content-Disposition 中 RFC 5987 的 `filename*=UTF-8''...`。
+ *
+ * 普通 `filename` 里的中文在部分后端/代理组合下会按 Latin-1 透传成乱码，
+ * 因此标注版 PDF 只在能正确解码时采用响应头文件名，否则回退到本地推导名，
+ * 保证中文文件名稳定可读。
+ */
+function filenameStarFromDisposition(header: string | null): string | null {
+  if (!header) return null
+  const extended = /filename\*=UTF-8''([^;]+)/i.exec(header)
+  if (!extended) return null
   try {
-    const link = document.createElement('a')
-    link.href = objectUrl
-    link.download =
-      filenameFromDisposition(response.headers.get('content-disposition')) ??
-      `混合标注标注明细_${timestampForFileName()}.xlsx`
-    link.rel = 'noopener'
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+    return decodeURIComponent(extended[1].trim()) || null
+  } catch {
+    return null
   }
+}
+
+/**
+ * 下载当前文件的「标注版 PDF」（原 PDF + 标注叠加）。
+ *
+ * 首次请求时后端需要先对当前文件做 OCR，可能耗时 30–90 秒：
+ * 这里刻意不设置 fetch 超时（也没有 AbortSignal），由浏览器等待请求完成；
+ * 调用方必须维护 loading 态并禁用重复点击。
+ * 不使用 `apiFetch`，因为它按 JSON 解析响应体。
+ */
+export async function downloadFileOverlayPdf(
+  fileId: string,
+  fileName: string,
+): Promise<void> {
+  const url = apiUrl(`/files/${encodeURIComponent(fileId)}/overlay-pdf`)
+  // 第一次请求：等待后端生成完成并校验错误（失败时抛 ApiError，由页面提示）。
+  let response: Response
+  try {
+    response = await fetch(url, {
+      headers: { Accept: 'application/pdf, application/octet-stream' },
+    })
+  } catch (error) {
+    throw new ApiError(
+      '无法连接本地服务，导出失败。',
+      0,
+      error instanceof Error ? error.message : undefined,
+    )
+  }
+
+  if (!response.ok) throw await toApiError(response)
+
+  const fallbackName = `${sanitizeFileName(stripPdfExtension(fileName), '文件')}_标注版.pdf`
+  const downloadName =
+    filenameStarFromDisposition(response.headers.get('content-disposition')) ?? fallbackName
+  // 生成已确认成功；丢弃这次响应体，避免在大 PDF 上空占内存。
+  try {
+    await response.body?.cancel()
+  } catch {
+    // 响应体取消失败不影响后续原生下载
+  }
+
+  // 第二次：用浏览器原生下载（a[href] 指向接口，响应带 Content-Disposition: attachment），
+  // 让浏览器下载管理器接管：下载栏/下载气泡可见、可「在文件夹中显示」，
+  // 浏览器开启「下载前询问保存位置」时会弹出另存为对话框。
+  // 第二次请求会命中后端 OCR 缓存，通常 1-2 秒即可返回。
+  const downloadUrl = `${url}${url.includes('?') ? '&' : '?'}_=${Date.now()}`
+  const link = document.createElement('a')
+  link.href = downloadUrl
+  link.download = downloadName
+  link.rel = 'noopener'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
 }

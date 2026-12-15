@@ -1,15 +1,18 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
 import type { MixedFile } from '../../types'
 import ConversionProgress from './ConversionProgress.vue'
 import EmptyState from '../common/EmptyState.vue'
 
-defineProps<{
+const props = defineProps<{
   files: MixedFile[]
   selectedId: string | null
   loading: boolean
   retryingId: string | null
   /** 批量导入/目录扫描期间锁定刷新、删除、重试，避免并发覆盖文件列表。 */
   busy: boolean
+  /** 搜索结果跳转后的临时高亮文件 ID（4 秒后由父组件清空），不影响选中逻辑。 */
+  searchHighlightId?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +21,27 @@ const emit = defineEmits<{
   retry: [file: MixedFile]
   refresh: []
 }>()
+
+/** 文件列表滚动容器：搜索定位时只在列表内部滚动，避免整个页面跳动。 */
+const scrollRef = ref<HTMLElement | null>(null)
+
+/**
+ * 搜索结果命中文件时，等行节点渲染完成后滚动到可视区居中。
+ * 用 data-file-id 在容器内线性匹配而不是拼 CSS 选择器，避免文件 ID 含特殊字符时选择器失效。
+ */
+watch(
+  () => props.searchHighlightId ?? null,
+  async (id) => {
+    if (!id) return
+    await nextTick()
+    const container = scrollRef.value
+    if (!container) return
+    const target = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-file-id]'),
+    ).find((node) => node.dataset.fileId === id)
+    target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  },
+)
 </script>
 
 <template>
@@ -51,7 +75,7 @@ const emit = defineEmits<{
       </button>
     </header>
 
-    <div class="file-scroll">
+    <div ref="scrollRef" class="file-scroll">
       <p v-if="loading && files.length === 0" class="file-loading">正在读取文件…</p>
 
       <!-- 上传入口已移到顶栏「导入数据」，空状态必须指路，否则用户会继续在侧栏找上传。 -->
@@ -66,7 +90,11 @@ const emit = defineEmits<{
         v-for="(file, index) in files"
         :key="file.id"
         class="file-item"
-        :class="{ 'is-selected': selectedId === file.id }"
+        :class="{
+          'is-selected': selectedId === file.id,
+          'is-search-hit': searchHighlightId === file.id,
+        }"
+        :data-file-id="file.id"
         role="option"
         :aria-selected="selectedId === file.id"
         tabindex="0"

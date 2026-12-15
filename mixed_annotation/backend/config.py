@@ -70,6 +70,14 @@ ALLOWED_UPLOADS: dict[str, tuple[str, str]] = {
 # 原始文件写入时使用的统一文件名后缀（实际扩展名取自白名单）。
 SOURCE_STEM = "source"
 
+# 标注版 PDF 导出（原 PDF + 标注叠加）：委托仓库根目录的导出脚本执行。
+# 首次无 OCR 缓存时脚本会调用 MinerU，单次请求超时默认 10 分钟。
+OVERLAY_EXPORT_TIMEOUT = float(
+    os.getenv("OVERLAY_EXPORT_TIMEOUT_SECONDS", "600")
+)
+# MinerU 默认地址；请求时仍优先读取环境变量 MINERU_API_URL，便于部署时覆盖。
+OVERLAY_MINERU_API_URL_DEFAULT = "http://127.0.0.1:18000"
+
 
 # ---------------------------------------------------------------------------
 # AI 辅助标注（DeepSeek）

@@ -378,6 +378,25 @@ class MigrateProjectDirsTests(ProjectDirTestBase):
         self.assertEqual(storage._project_dir(project["id"]), legacy_dir)
         self.assertEqual(storage.get_project(project["id"])["name"], "回退项目")
 
+    def test_legacy_duplicate_with_existing_target_is_skipped(self) -> None:
+        project, legacy_dir = self._write_legacy_project("已迁移项目")
+        target_dir = self.projects_dir / "已迁移项目"
+        (target_dir / "files").mkdir(parents=True)
+        (target_dir / "project.json").write_text(
+            json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        self._write_index([{**project, "dir_name": "已迁移项目"}])
+
+        migrated = storage.migrate_project_dirs()
+
+        self.assertEqual(migrated, 0)
+        # 旧 UUID 空壳保留原地，不再尝试 rename（因此不会报错）；索引保持指向有效目录。
+        self.assertTrue(legacy_dir.is_dir())
+        self.assertTrue(target_dir.is_dir())
+        records = self._read_index()
+        self.assertEqual(records[0]["dir_name"], "已迁移项目")
+        self.assertEqual(storage._project_dir(project["id"]), target_dir)
+
     def test_migration_ignores_non_project_directories(self) -> None:
         orphan = self.projects_dir / "orphan"
         orphan.mkdir(parents=True)

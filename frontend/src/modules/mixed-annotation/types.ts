@@ -263,6 +263,34 @@ export interface BatchSummary {
   failed: number
 }
 
+/* ------------------------------------------------------------------ */
+/* 全局文件名搜索                                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 文件名搜索结果项（`GET /api/search/files` 的 items 元素）。
+ *
+ * 只携带跳转所需的定位字段（项目 + 文件）与列表展示所需的轻量元数据，
+ * 不包含文件详情；点击后由主视图按 project_id / file_id 重新加载并定位。
+ */
+export interface FileSearchItem {
+  project_id: string
+  project_name: string
+  file_id: string
+  file_name: string
+  status: FileStatus
+  page_count: number
+  progress: number
+  updated_at: string
+}
+
+/** 文件名搜索响应：`total` 为全量命中数，`items` 最多为请求的 limit 条。 */
+export interface FileSearchPayload {
+  query: string
+  total: number
+  items: FileSearchItem[]
+}
+
 export interface ApiError {
   detail?: string
   message?: string

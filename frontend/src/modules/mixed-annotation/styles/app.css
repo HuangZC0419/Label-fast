@@ -937,6 +937,25 @@
   box-shadow: 0 0 0 3px var(--signal-soft);
 }
 
+/* 顶栏标注版 PDF 次级动作：沿用普通 mx-btn 的中性描边，层级低于 Excel（浅橙）
+   与 ZIP（实心橙）。文案较长，收紧内边距与字号，与 Excel 按钮保持同一条视平线。 */
+.mx-root .header-overlay-pdf {
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+
+.mx-root .header-overlay-pdf svg {
+  width: 13px;
+  height: 13px;
+}
+
+.mx-root .header-overlay-pdf:focus-visible {
+  outline: none;
+  border-color: var(--signal);
+  box-shadow: 0 0 0 3px var(--signal-soft);
+}
+
 /* ============================================================
    弹窗外壳（项目设置 / 删除确认共用）
    刻意不使用 <Teleport>，始终渲染在 .mx-root 内以继承主题令牌。
@@ -1274,6 +1293,42 @@
   background: var(--signal-soft);
   border-color: rgba(228, 87, 46, .24);
   box-shadow: inset 2px 0 0 var(--signal);
+}
+
+/*
+ * 搜索跳转命中：临时高亮（4 秒后由主视图清掉）。
+ * 与选中态同为 signal 色系，但额外用 2px 外框 + 脉冲提亮，避免用户误以为只是选中；
+ * 外框画在 ::after 上，不覆盖 .is-selected 的左侧标线（box-shadow）。
+ * 动画只播放 2 次（约 1.2 秒），之后保留外框直到定时器结束，不持续闪烁。
+ */
+.mx-root .file-item.is-search-hit {
+  position: relative;
+  border-color: var(--signal);
+  background: #FFF4EE;
+}
+
+.mx-root .file-item.is-search-hit .file-name {
+  font-weight: 600;
+}
+
+.mx-root .file-item.is-search-hit::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 2px solid var(--signal);
+  border-radius: calc(var(--radius) + 1px);
+  pointer-events: none;
+  animation: mx-file-search-hit 600ms var(--ease-out) 2;
+}
+
+@keyframes mx-file-search-hit {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(228, 87, 46, .34);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(228, 87, 46, .14);
+  }
 }
 
 .mx-root .file-item:focus-visible {
@@ -1798,10 +1853,19 @@
 
   .mx-root .header-actions {
     gap: 6px;
+    /* 三个导出按钮在超窄屏放不下时换行，避免按钮被推出视口产生横向滚动。 */
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   /* 窄屏不缩文案（按钮名必须完整可读），只压缩内外边距。 */
   .mx-root .header-export-excel {
+    gap: 4px;
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+
+  .mx-root .header-overlay-pdf {
     gap: 4px;
     padding: 0 8px;
     font-size: 11.5px;

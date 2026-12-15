@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Body, File, Form, Response, UploadFile, status
+from fastapi import APIRouter, Body, File, Form, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from config import (
@@ -25,7 +25,12 @@ from errors import (
 )
 from schemas import ConversionOptions, MarkdownUpdate
 from serializers import serialize_file
-from services import block_service, conversion_service, queue_service
+from services import (
+    block_service,
+    conversion_service,
+    overlay_export_service,
+    queue_service,
+)
 from storage import (
     create_file,
     delete_file,
@@ -37,6 +42,7 @@ from storage import (
     resolve_asset,
     resolve_figure_asset,
     save_markdown,
+    search_files,
     source_path,
     update_file,
 )
@@ -98,6 +104,20 @@ async def _save_upload(upload: UploadFile, destination: Path) -> int:
     if total == 0:
         raise BadRequestError("上传文件为空")
     return total
+
+
+@router.get("/search/files")
+def search_files_endpoint(
+    q: str = Query(default="", description="文件名搜索词，可含空格/中文/分隔符"),
+    limit: int = Query(default=20, ge=1, le=100),
+) -> dict:
+    """跨项目按文件名搜索，供前端顶栏搜索框使用。
+
+    匹配、排序与索引缓存在 ``storage.search_files`` 内完成；
+    路由只做参数校验与响应透传。
+    """
+
+    return search_files(q, limit)
 
 
 @router.post(
@@ -335,6 +355,19 @@ def get_source(file_id: str) -> FileResponse:
         filename=meta.get("name") or path.name,
         content_disposition_type="inline",
     )
+
+
+@router.get("/files/{file_id}/overlay-pdf")
+def get_overlay_pdf(file_id: str) -> FileResponse:
+    """下载「原始 PDF + 标注叠加」的标注版 PDF。
+
+    生成委托仓库根目录的导出脚本，首次无 OCR 缓存时可能耗时 30-90 秒。
+    路由为同步函数，FastAPI 会放入线程池执行，不阻塞事件循环；错误统一
+    抛 ServiceError，由全局处理器转为 ``{"detail": ...}``。
+    """
+
+    path = overlay_export_service.generate_overlay_pdf(file_id)
+    return FileResponse(path, media_type="application/pdf", filename=path.name)
 
 
 @router.get("/files/{file_id}/assets/{asset_path:path}")
