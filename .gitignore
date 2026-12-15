@@ -44,3 +44,6 @@ model_annotation/output/
 
 # DeepSeek API Key（本地凭据，不入库）
 API.txt
+
+# 演示视频（体积大，通过 GitHub Releases 分发）
+*.mp4

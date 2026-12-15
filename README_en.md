@@ -1,156 +1,96 @@
-<div align="center">
+# Label-Fast · Data Annotation & Classification Toolkit
 
-# Data Annotation & Classification Toolkit · Label-Fast
+[简体中文](README.md) · English
 
-**Chinese-first, fully offline, self-hosted open-source data annotation platform**
+[![License](https://img.shields.io/badge/license-MIT-2f6feb.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/HuangZC0419/Label-fast?color=2f6feb)](https://github.com/HuangZC0419/Label-fast/releases)
+[![Python](https://img.shields.io/badge/python-3.12-3776ab.svg)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6.svg)](#)
 
-Text NER / image bounding boxes / VQA corpora / PDF-OCR mixed annotation / LLM training data / NER training & inference
+An **offline annotation and classification platform for Chinese technical documents**. OCR, training and inference all run locally. One `start.bat` starts seven services, and any machine on the same LAN can use it from a browser.
 
-[![GitHub Stars](https://img.shields.io/github/stars/HuangZC0419/Label-fast?style=social)](https://github.com/HuangZC0419/Label-fast)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](#)
-[![Offline Ready](https://img.shields.io/badge/Offline-100%25-brightgreen)](#)
-[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/HuangZC0419/Label-fast/pulls)
+The part that makes it different from generic annotation tools:
 
-[简体中文](README.md) | [English](README_en.md)
-
-</div>
-
----
-
-> **Label-Fast** is a fully offline **open-source data annotation platform** covering
-> **text NER & relation extraction, image bounding boxes & VQA, LLM QA corpora, PDF/OCR
-> mixed annotation, standard-number classification and RoBERTa-CRF model annotation/training**.
-> Built to work out of the box in air-gapped, intranet and classified environments.
+> **Annotations can be written back onto the original PDF.**
 >
-> **Quick start**: double-click `start.bat` in the repository root (or run `start.bat --check`
-> for port detection only), then open the frontend address printed in the window.
+> Select text in the OCR'd Markdown on the left, see it highlighted line by line on the original PDF on the right; when done, export an “annotated PDF” that keeps the original layout with highlights and figure/table/formula boxes.
 
-## ✨ Why Label-Fast
+[Watch the demo (1 min 52 s, with subtitles)](https://github.com/HuangZC0419/Label-fast/releases/tag/v1.0.0) · [Quick start](#quick-start) · [Design notes](#what-problem-it-solves) · [Architecture](#architecture) · [Docs](#development-docs)
 
-| Highlight | Detail |
+![Mixed annotation: Markdown on the left, original PDF on the right](docs/images/mixed-annotation.jpg)
+
+## What problem it solves
+
+There is no shortage of general-purpose annotation tools, but Chinese technical documents (GB/GJB standards, process sheets, test reports) raise three problems they usually don't address:
+
+1. **OCR reflows the document.** A standard page contains titles, body text, tables, formulas and figures; OCR turns it into Markdown and loses the original pagination, line breaks and headers. After selecting a paragraph in Markdown, it is hard to say which page and line of the original PDF it belongs to.
+2. **The deliverable is not always JSON.** Engineering often needs a printable, archivable PDF with highlights on the original document rather than a newly typeset file.
+3. **Annotation and training are separate systems.** NER annotations have to be exported, cleaned and fed to a training script by hand; after training, pre-annotation means another round of import/export.
+
+Label-Fast addresses these directly:
+
+- Mixed annotation builds one index across OCR characters, Markdown text and original PDF coordinates, so any contiguous selection on the left (cross-line, cross-paragraph, cross-page) maps to multiple rectangles on the original PDF.
+- The “annotated PDF” export overlays highlights and figure/table/formula boxes on the original file; page count, page size and original page content remain unchanged.
+- Text annotations can go straight into RoBERTa-CRF training and evaluation, and a trained model can come back to the annotation UI for rule- and model-based pre-annotation.
+
+Differences from general-purpose open-source annotation tools:
+
+| | General open-source annotation tools | Label-Fast |
+| --- | --- | --- |
+| Document annotation | Text snippets, images and PDF pages, usually separate views | Markdown and original PDF side by side, sharing a character-level coordinate index |
+| Annotation delivery | JSON/CSV export, original position lost | Extra export of an annotated PDF with the original layout (line-level highlights + figure/table/formula boxes) |
+| Model loop | Training happens outside the tool | Annotation → RoBERTa-CRF training/evaluation → rule/model pre-annotation in one loop |
+| Deployment | Docker, cloud or enterprise edition | One Windows `start.bat` for 7 services, local models, LAN ready |
+
+## Six modules
+
+| Module | Capabilities | Route |
+| --- | --- | --- |
+| Text annotation | Named entity recognition (multiple labels, per-project overlap policy), directed relation extraction | `/app/text` |
+| Image annotation | Bounding boxes (multi-label, drag/resize, shortcuts), visual QA (VQA) corpora | `/app/image` |
+| LLM QA | Multi-turn question/answer authoring with import/export | `/app/qa` |
+| Standard classification | Reference-table validation + statistical ensemble (keyword / kNN / character n-gram Naive Bayes), results written back to Excel | `/app/classify` |
+| Mixed annotation | PDF/image → MinerU OCR → Markdown; entity, relation, table, figure and formula annotation; AI assist; export Excel/ZIP/JSONL/annotated PDF | `/app/mixed` |
+| Model annotation | Document parsing (layout, OCR, formula, table); RoBERTa-CRF training, continued training, evaluation, inference; rule + model fast annotation | `/app/model` |
+
+Shared platform features: project management, JWT authentication, local model caches and multiple export formats. Mixed annotation additionally offers cross-project file search (treats `GB_T` and `GB/T` as equivalent and jumps to the target file).
+
+## Screenshots
+
+| Mixed annotation (Markdown + original PDF) | Text annotation (NER / relations) |
 | --- | --- |
-| 🖥️ **One-click start** | `start.bat` launches all 7 services; ports shift automatically and are shown in Windows Terminal tabs |
-| 🔌 **Fully offline** | OCR models, training weights and frontend assets are all local — no external CDN or cloud API |
-| 🧩 **Six-in-one platform** | Text / image / QA / mixed / model / classification modules behind unified auth and project management |
-| 📄 **Document-level annotation** | PDF / image to Markdown via MinerU, with entity, relation, table and figure annotation plus multi-format export |
-| 🤖 **Annotation-to-training loop** | RoBERTa-CRF NER training, evaluation and inference can consume annotation results directly |
-| 🇨🇳 **Chinese-first** | Chinese UI and docs, OCR and classification tuned for GB / GJB standard documents |
+| ![Mixed annotation](docs/images/mixed-annotation.jpg) | ![Text annotation](docs/images/text-annotation.jpg) |
 
-## Contents
+| Image annotation (boxes + VQA) | Model annotation (parsing / RoBERTa-CRF) |
+| --- | --- |
+| ![Image annotation](docs/images/image-annotation.jpg) | ![Model annotation](docs/images/model-annotation.jpg) |
 
-- [Overview](#overview)
-- [Features](#features)
-- [Architecture](#architecture)
-- [Repository layout](#repository-layout)
-- [Quick start](#quick-start)
-- [Data and models (not tracked by git)](#data-and-models-not-tracked-by-git)
-- [Documentation](#documentation)
-- [FAQ](#faq)
-- [Support](#support)
-- [Conventions](#conventions)
+## How the annotated PDF is produced
 
-## Overview
+`export_annotation_overlay_pdf.py` does not re-typeset the document; it overlays on the original PDF:
 
-Label-Fast is a fully offline data-processing platform that unifies six annotation and
-classification capabilities behind a single authenticated entry point:
+1. **Character-level index**: every character from MinerU's `middle.json` keeps its page and original bbox; pages are joined into one text stream with normalized character positions (NFKC, whitespace removed, formula delimiters `$` removed).
+2. **Locate**: the annotation text is matched as an exact substring; on failure an anchor plus `SequenceMatcher` fuzzy match keeps the character mapping.
+3. **Multiple pages, multiple boxes**: one annotation yields rectangles on several pages and lines; line clustering, x-gap splitting within a line, and **line-by-line output** (no cross-line merging) avoid covering the gaps between lines.
+4. **Cross-page correction**: MinerU sometimes appends continuation lines from the top of the next page to the previous page's paragraph block. A line is moved to the next page when its y jumps back into the upper half of the page, so cross-page annotations do not break at the page bottom.
+5. **Completeness checks**: each annotation logs matched characters and rectangle count; partial matches warn; unmatched spans fall back to a page-margin note. Nothing is dropped silently.
+6. **Overlay output**: rectangles are clipped to page bounds and drawn as translucent highlights, plus figure/table/formula boxes and a legend; the output PDF keeps the original page count and page size.
 
-- **Text annotation** — named entity recognition (NER) and entity relation extraction;
-- **Image annotation** — bounding-box labeling and visual question-answering (VQA) corpora;
-- **LLM QA annotation** — multi-turn question/answer authoring for LLM fine-tuning;
-- **Aviation standard classification** — standard-number classification driven by reference
-  tables and an ensemble of statistical models;
-- **Mixed annotation** — PDF / image conversion to Markdown via OCR, followed by entity,
-  relation and structured annotation;
-- **Model annotation** — document parsing plus RoBERTa-CRF based NER training, inference,
-  evaluation and result annotation.
+The same logic is exposed by the mixed-annotation backend at `GET /api/files/{id}/overlay-pdf`; the header button “导出标注版 PDF” calls it and hands the file to the browser. OCR results are cached per standard number in `overlay_cache/`, so repeated exports typically take 1–2 seconds.
 
-No external cloud service is involved: OCR runs on a locally deployed MinerU instance and all
-model weights and caches stay inside the repository, so the platform works fully air-gapped.
-A single `start.bat` launches every service, automatically shifting to the next free port and
-printing the addresses actually used.
+## Recent additions
 
-## Features
-
-| Module | Capability | Description |
-| --- | --- | --- |
-| Text annotation | Named entity recognition | Span-based entity labeling with per-class colors and per-project overlap policy |
-| Text annotation | Relation extraction | Directed relations between annotated entities, rendered as Bézier curves |
-| Image annotation | Bounding boxes | Multi-label category system with drag, resize and keyboard shortcuts |
-| Image annotation | Visual QA | Author prompt / response pairs per image to produce multimodal dialogue data |
-| QA annotation | Dialogue authoring | Project-scoped question-answer editing with import and export |
-| Standard classification | Standard-number grouping | Reference-table validation plus keyword / kNN / character n-gram Bayes ensemble, results written back to Excel |
-| Mixed annotation | Structured document annotation | PDF / image to Markdown via MinerU OCR, with entity, relation, table and figure annotation and export |
-| Model annotation | Document parsing | PDF / image / text upload, layout analysis, OCR, reading-order recovery, formula and table recognition via MinerU |
-| Model annotation | NER training & inference | `chinese-roberta-wwm-ext` + CRF with training, continued training, evaluation and multi-model switching |
-| Platform | Project management | A unified lifecycle for text, image, QA, mixed and model projects |
-| Platform | Data export | JSON, JSONL, CSV / TSV, Doccano and ZIP bundle export |
-| Platform | Authentication | JWT tokens kept in sessionStorage, accounts driven by an administrator-maintained registry |
-| Platform | Offline operation | All static assets, OCR models and training weights are local; no external CDN required |
-
-## Architecture
-
-The platform runs as one frontend plus four independent backends and one OCR engine.
-Every service can be started and debugged on its own; the root `start.bat` orchestrates all of them.
-
-| # | Service | Default port | Responsibility |
-| --- | --- | --- | --- |
-| 1 | Model annotation backend `model_annotation/backend` | 8267 | Document parsing, NER training / inference / evaluation, dataset library |
-| 2 | Main backend `backend` | 3002 | Text / image / QA APIs, SPA hosting and authentication |
-| 3 | Standard classification backend `GB_fenlei/backend` | 8000 | Classification pipeline and Excel I/O |
-| 4 | MinerU API | 18000 | Resident OCR service (pipeline backend) |
-| 5 | Mixed annotation OCR worker `mixed_annotation/ocr_worker` | 8870 | Conversion task scheduling and result storage |
-| 6 | Mixed annotation backend `mixed_annotation/backend` | 3200 | Mixed-annotation projects, files, annotation and export |
-| 7 | Frontend `frontend` (Vite) | 5175 | Vue 3 SPA, proxying every backend API in dev mode |
-
-The frontend follows a "relative paths only" rule: `API_BASE` is an empty string and the browser
-talks exclusively to the frontend port. Vite forwards each prefix locally, so other machines on
-the same LAN only need the frontend address.
-
-| Proxy prefix | Target | Notes |
-| --- | --- | --- |
-| `/api`, `/minimind` | Main backend `BACKEND_PORT` | Text / image / QA APIs |
-| `/gb-api` | `GB_BACKEND_PORT` | Prefix stripped before forwarding |
-| `/mix-api` | `MIX_BACKEND_PORT` | Prefix stripped before forwarding |
-| `/model-api` | `MODEL_BACKEND_PORT` | Prefix stripped before forwarding |
-
-Frontend routes: `/login`, plus `/app/text`, `/app/image`, `/app/qa`, `/app/classify`,
-`/app/mixed` and `/app/model`.
-
-## Repository layout
-
-```text
-数据标注与分类工具/                # repository root (codename Label-Fast)
-├─ start.bat                       one-click launcher for all seven services
-├─ backend/                        main backend: text / image / QA annotation, SPA hosting, JWT auth
-├─ frontend/                       Vue 3 + TypeScript + Vite 6 single-page application
-│  ├─ src/views/                   text / image / QA / login views
-│  └─ src/modules/                 gb-fenlei, mixed-annotation and model-annotation frontends
-├─ GB_fenlei/                      aviation standard classification module (standalone FastAPI backend)
-├─ mixed_annotation/               mixed annotation module (backend + OCR worker + offline models)
-├─ model_annotation/               model annotation module (document parsing + NER training / inference)
-├─ docs/                           design documents and implementation plans
-│  └─ deepseek-harness/            architecture specs and step-by-step plans
-├─ 软件示例/                        sample data for every annotation type
-├─ export_annotation_summary.py     annotation summary export script
-└─ README.md / README_en.md         Chinese and English documentation
-```
-
-Module-level documentation lives next to the code:
-[GB_fenlei](GB_fenlei/README.md), [mixed_annotation](mixed_annotation/README.md),
-[model_annotation](model_annotation/README.md).
+- **Annotated PDF export**: original-layout highlights, line-level mapping, cross-page correction, formula alignment
+- **File search**: instant dropdown in the header, jumps across projects and highlights the target file
+- **AI-assisted annotation** (optional): chapter-level document aggregation with DeepSeek suggestions for entities/relations
+- **Formula annotations**: inline formula LaTeX is indexed, so annotations containing formulas match exactly
+- **Directory migration fix**: legacy UUID folder remnants no longer produce errors on every start
 
 ## Quick start
 
-### Prerequisites
+**Requirements**: Windows 10/11, conda env `CFwin11` (Python 3.12), Node.js 18+ (frontend development only), optional NVIDIA GPU (MinerU and training default to CUDA).
 
-- Windows 10 / 11 (`cmd` and PowerShell are required by the launcher);
-- conda environment `CFwin11` (Python 3.12, see
-  [mixed_annotation/environment-cfwin11.yml](mixed_annotation/environment-cfwin11.yml));
-- Node.js 18+ for frontend development only;
-- GPU optional: MinerU and training use CUDA when available, otherwise set
-  `MINERU_DEVICE_MODE=cpu` in `start.bat`.
-
-Install the Python dependencies you need:
+Python dependencies (install the modules you need):
 
 ```bat
 pip install -r backend\requirements.txt
@@ -160,105 +100,169 @@ pip install -r mixed_annotation\ocr_worker\requirements.txt
 pip install -r model_annotation\backend\requirements.txt
 ```
 
-### Launch
+### One-click start
 
-Double-click `start.bat` in the repository root. It will:
+Double-click `start.bat` in the repository root (or run `start.bat --check` to only probe ports). The script:
 
-1. probe the seven ports with a PowerShell `TcpListener` and shift to the next free port instead
-   of aborting;
-2. open every service as a tab in a new Windows Terminal window, falling back to seven separate
-   console windows when `wt.exe` is unavailable;
-3. start the model annotation backend first for warm-up, wait for the MinerU health check, then
-   bring up the remaining services and the frontend;
-4. print the exact addresses in use.
+1. probes seven ports and shifts a busy port to the next free one;
+2. starts each service as a Windows Terminal tab (falls back to separate windows when `wt.exe` is missing);
+3. starts the model-annotation backend first for warm-up, then the frontend after MinerU passes its health check;
+4. prints the actual addresses in use.
 
-Probe ports only:
+Open the printed frontend address (default <http://localhost:5175>). Ports may have shifted; **use the addresses printed in the startup window**.
 
-```bat
-start.bat --check
+| Service | Default URL | Description |
+| --- | --- | --- |
+| Frontend | <http://localhost:5175> | Vue 3 single-page app |
+| Main backend API | <http://localhost:3002> | Text / image / QA annotation + SPA hosting |
+| Standard-classification Swagger | <http://localhost:8000/docs> | Aviation standard classification |
+| Mixed-annotation backend | <http://localhost:3200> | Mixed projects, files, annotations, export |
+| Model-annotation backend | <http://localhost:8267> | Document parsing, NER training / inference |
+| OCR worker | <http://localhost:8870> | Conversion task scheduling |
+| MinerU API | <http://localhost:18000> | Resident OCR service |
+
+### Five-minute walkthrough
+
+1. Open **Mixed annotation** on the left, pick or create a project, and import a PDF. It joins the OCR queue and shows “完成” when done.
+2. Select the file: Markdown from OCR is on the left, the original PDF on the right. Select text in the Markdown and create annotations.
+3. Click **导出标注版 PDF** in the header, then download from the browser downloads bar.
+4. Other modules are in the left navigation: text, image, QA, standard classification and model annotation.
+
+For debugging services one by one, the comments at the bottom of `start.bat` list the equivalent manual commands with all environment variables.
+
+## Architecture
+
+One Vue 3 frontend, four independent FastAPI backends and a MinerU OCR engine. Services are decoupled, can be started individually, or launched together by `start.bat`.
+
+```mermaid
+flowchart LR
+    U["Browser / LAN devices"] --> F["Vue 3 frontend :5175<br/>Vite proxy"]
+    F -->|/api| A["Main backend :3002<br/>text · image · QA"]
+    F -->|/gb-api| B["Classification backend :8000"]
+    F -->|/mix-api| C["Mixed backend :3200"]
+    F -->|/model-api| D["Model backend :8267"]
+    C --> W["OCR worker :8870"]
+    W --> M["MinerU API :18000"]
+    D --> M
+    C --- S[("Project data<br/>annotations.json · Markdown · OCR cache")]
 ```
 
-### Access
+The frontend uses relative paths plus a Vite proxy: `API_BASE` is an empty string, the browser only talks to the frontend port, and API requests are forwarded locally by Vite. The dev server binds `0.0.0.0`, so other devices on the same network can open the frontend address directly.
 
-Open the printed frontend address (default <http://localhost:5175>):
-
-| Service | Address |
+| Proxy prefix | Target |
 | --- | --- |
-| Frontend | <http://localhost:5175> |
-| Main backend API | <http://localhost:3002> |
-| Standard classification Swagger | <http://localhost:8000/docs> |
-| Mixed annotation backend | <http://localhost:3200> |
-| Model annotation backend | <http://localhost:8267> |
-| OCR worker | <http://localhost:8870> |
-| MinerU API | <http://localhost:18000> |
-
-Ports shift automatically when occupied — always use the addresses printed by the launcher.
-
-### Manual start
-
-The tail of `start.bat` documents the equivalent manual command (including every environment
-variable) for each of the seven services.
+| `/api`, `/minimind` | Main backend `BACKEND_PORT` |
+| `/gb-api` | Classification backend `GB_BACKEND_PORT` |
+| `/mix-api` | Mixed backend `MIX_BACKEND_PORT` |
+| `/model-api` | Model backend `MODEL_BACKEND_PORT` |
 
 ## Data and models (not tracked by git)
 
-Large directories and runtime artifacts are excluded through `.gitignore`; copy them alongside the
-repository or let the first run regenerate them:
+These directories are large or runtime-generated and are excluded by `.gitignore`; copy them with the repository or let them be generated on first run:
 
-| Directory | Purpose | Size |
+| Directory | Description | Approx. size |
 | --- | --- | --- |
 | `mixed_annotation/models/` | MinerU / Torch offline model cache | ~2.16 GB |
-| `mixed_annotation/ocr_worker/models/` | Paddle layout and table models | ~0.25 GB |
+| `mixed_annotation/ocr_worker/models/` | Paddle layout and table model cache | ~0.25 GB |
 | `model_annotation/backend/models/` | RoBERTa backbone and trained models | ~2.36 GB |
-| `mixed_annotation/backend/data/` | mixed-annotation runtime project data | grows with use |
-| `model_annotation/input/`, `model_annotation/output/` | parsing samples and results | ~14 MB / ~79 MB |
-| `frontend/node_modules/`, `frontend/.npm-cache/` | frontend dependencies and cache | — |
+| `mixed_annotation/backend/data/` | Mixed-annotation runtime project data | grows with projects |
+| `model_annotation/input/`, `model_annotation/output/` | Parsing samples and results | ~14 MB / 79 MB |
+| `frontend/node_modules/`, `frontend/.npm-cache/` | Frontend dependencies and cache | — |
 
-## Documentation
+## Repository layout
+
+```text
+Data annotation & classification toolkit/   # repository root (codename Label-Fast)
+├─ start.bat                       one-click launcher for 7 services
+├─ backend/                        main backend: text / image / QA annotation + SPA + JWT
+├─ frontend/                       Vue 3 + TypeScript + Vite 6 SPA
+│  ├─ src/modules/gb-fenlei/       standard-classification frontend module
+│  ├─ src/modules/mixed-annotation/ mixed-annotation frontend module
+│  ├─ src/modules/model-annotation/ model-annotation frontend module
+│  └─ vite.config.ts               ports and proxy configuration (env-driven)
+├─ GB_fenlei/                      classification module (FastAPI backend + samples)
+├─ mixed_annotation/               mixed module (backend + OCR worker + model caches)
+├─ model_annotation/               model module (document parsing + NER training)
+├─ docs/
+│  ├─ images/                      README screenshots
+│  ├─ deepseek-harness/            design specs and implementation plans
+│  └─ 数据集标注平台_软件设计文档.md  overall software design
+├─ export_annotation_overlay_pdf.py overlay annotation script (annotated PDF)
+├─ export_annotation_pdfs.py       batch export of annotated PDFs
+├─ export_annotation_summary.py    annotation summary export
+├─ print_pdfs.ps1                  batch printing via SumatraPDF
+├─ 软件示例/                        sample data for each annotation mode
+└─ README.md / README_en.md / LICENSE
+```
+
+## Development docs
 
 | Document | Contents |
 | --- | --- |
-| [docs/数据集标注平台_软件设计文档.md](docs/数据集标注平台_软件设计文档.md) | Overall platform design: modules, APIs, deployment and frontend conventions |
-| [docs/deepseek-harness/specs/](docs/deepseek-harness/specs/) | Design specs for each refactoring phase |
-| [docs/deepseek-harness/plans/](docs/deepseek-harness/plans/) | Matching step-by-step implementation plans |
-| [mixed_annotation/docs/](mixed_annotation/docs/) | Mixed annotation API and design notes |
-| [model_annotation/docs/](model_annotation/docs/) | Model annotation design manual and historical proposals |
+| [docs/数据集标注平台_软件设计文档.md](docs/数据集标注平台_软件设计文档.md) | Overall design: modules, APIs, deployment, frontend conventions |
+| [docs/deepseek-harness/specs/](docs/deepseek-harness/specs/) | Design specs for each iteration |
+| [docs/deepseek-harness/plans/](docs/deepseek-harness/plans/) | Step-by-step implementation plans |
+| [mixed_annotation/docs/](mixed_annotation/docs/) | Mixed-annotation API and design notes |
+| [model_annotation/docs/](model_annotation/docs/) | Model-annotation design manual and history |
+
+Module READMEs: [GB_fenlei](GB_fenlei/README.md), [mixed_annotation](mixed_annotation/README.md), [model_annotation](model_annotation/README.md).
+
+## Development and testing
+
+- Mixed-annotation backend: `cd mixed_annotation\backend && pytest tests -q` (currently 342 passed / 95 subtests)
+- Frontend: `cd frontend && npm run typecheck && npm run build`
+- Documentation and code comments are in Simplified Chinese; commit prefixes use `feat:` / `fix:` / `docs:` / `chore:`.
 
 ## FAQ
 
-**A service window closes immediately, or the port is not the default one.**
-The launcher shifts ports when they are occupied; always use the printed addresses and check the
-first exception in the failing service window.
+**Ports are not the defaults.**
+The launcher probes ports and shifts busy ones; use the addresses printed in the startup window.
 
-**The MinerU health check fails.**
-`start.bat` automatically falls back to subprocess mode with a single OCR worker. Functionality is
-preserved, conversion is slower. A missing model cache or insufficient VRAM is the usual cause.
-
-**The first launch is slow.**
-The model annotation backend loads PyTorch and local weights and needs about 20 seconds before it
-starts listening; the launcher starts it first and waits for the other ports before the frontend.
+**MinerU health check fails.**
+`start.bat` falls back to subprocess mode and lowers OCR concurrency to 1; functionality remains, only conversion slows down. A resident API that fails to start usually means missing model caches or insufficient GPU memory — check `mixed_annotation/models/`.
 
 **Can it run without a dedicated GPU?**
-Yes — set `MINERU_DEVICE_MODE=cpu` in `start.bat`. OCR and training become noticeably slower.
+Yes. Set `MINERU_DEVICE_MODE` to `cpu` in `start.bat`; OCR and training will be slower.
 
-**How do other machines on the LAN connect?**
-The frontend listens on `0.0.0.0`; open `http://<host-ip>:<frontend-port>`. All API traffic is
-proxied by Vite on the host, so no backend port has to be exposed.
+**How do other machines on the LAN access it?**
+The frontend binds `0.0.0.0`; visit `http://<host-ip>:<frontend-port>` from the same network. API calls are forwarded by the local Vite proxy, so backend ports do not need to be opened.
 
-## Support
+## Known limitations
 
-If Label-Fast helps your data annotation, model training or internal tooling, please
-**give it a Star ⭐** — it is the most direct encouragement for continued maintenance.
-Issues and pull requests are welcome.
+- Local model caches are large (about 4.8 GB in total) and are not distributed with the repository.
+- Very long PDFs (200+ pages) are heavy for a single MinerU run; split the file or convert in batches.
+- AI-assisted annotation is optional and needs a DeepSeek API key (`DEEPSEEK_API_KEY`, or a root `API.txt` excluded by `.gitignore`).
+- Verified mainly on Windows 10/11 with conda; Linux / macOS are not systematically tested.
 
-- Homepage: <https://github.com/HuangZC0419/Label-fast>
-- Issues: <https://github.com/HuangZC0419/Label-fast/issues>
-- Chinese README: [README.md](README.md)
+## Roadmap
+
+- Chunked OCR for very large PDFs (submit page ranges to MinerU and merge results)
+- More export formats (COCO, LLM fine-tuning corpora, etc.)
+- Linux / macOS launch scripts and a Docker image
+- User roles and operation audit
+- More ready-to-use Chinese base models
+
+## Contributing
+
+Issues and PRs are welcome. Before submitting:
+
+1. describe the reproduction or use case;
+2. run `pytest` for backend changes and `npm run typecheck` + `npm run build` for frontend changes;
+3. follow the existing Chinese comments and commit prefix conventions.
+
+If this project helps you, a Star or an Issue is a great way to show support.
+
+## License
+
+Original code in this repository is released under the [MIT License](LICENSE).
+
+Third-party components keep their own licenses: MinerU (MinerU Open Source License, Apache-2.0 based with additional terms; used as an optional OCR engine via a separate process, its source and model weights are not distributed here), PaddleOCR (Apache-2.0), PyTorch (BSD-3-Clause), Hugging Face Transformers (Apache-2.0), etc. Sample documents and screenshots in the repository remain the property of their original publishers and are used for demonstration only.
+
+## Credits
+
+Thanks to MinerU, PaddleOCR, Hugging Face, Vue, FastAPI and the other open-source projects involved; and to everyone who filed issues or suggested improvements.
 
 ## Conventions
 
-- Official project name: **数据标注与分类工具** (Data Annotation & Classification Toolkit);
-  codename and repository name: **Label-Fast**.
-- Development and maintenance are carried out with the **DeepSeek Harness** coding assistant;
-  local configuration lives in `.deepseek-harness/`.
-- Documentation and code comments are written in Simplified Chinese; commit messages use the
-  `feat:` / `fix:` / `docs:` / `chore:` prefixes.
+- Official name: **数据标注与分类工具** (Data Annotation & Classification Toolkit); codename / repository: **Label-Fast**.
+- Developed and maintained with **DeepSeek Harness**; local config directory `.deepseek-harness/`.
