@@ -303,26 +303,30 @@ class TextIndex:
                 except (TypeError, ValueError):
                     pass
 
-            # 跨页块纠正：MinerU 会把下一页顶部的续接行并入上一页的段落块
+            # 跨页块纠正：MinerU 会把下一页顶部的续接行并入上一页页底的段落块
             # （块 bbox 在上一页底部，行的 bbox 却是下一页的顶部坐标）。
-            # 行级检测"垂直回跳"来恢复这些行真实的页码，避免高亮画错页。
-            state = {"page": page_no, "max_y1": 0.0}
+            # 只在「页底块内出现顶部行」时把后续行归到下一页；当页内块 bbox
+            # 不在页底（普通块、双栏右栏、双页扫描的右半页）时不动页码，
+            # 避免把「左页→右页」的 y 回跳误判为翻页。
+            state = {"page": page_no}
 
             def visit(block: Dict[str, Any]) -> None:
                 if (block.get("type") or "") in _SKIP_BLOCK_TYPES:
                     return
+                block_bbox = _as_bbox(block.get("bbox"))
+                block_is_bottom = (
+                    block_bbox is not None and block_bbox[1] >= page_height * 0.55
+                )
                 for line in block.get("lines") or []:
                     line_bbox = _as_bbox(line.get("bbox"))
-                    if line_bbox is not None:
-                        y0, y1 = line_bbox[1], line_bbox[3]
-                        if (
-                            y0 < state["max_y1"] - page_height * 0.25
-                            and y0 < page_height * 0.5
-                        ):
-                            state["page"] += 1
-                            state["max_y1"] = y1
-                        else:
-                            state["max_y1"] = max(state["max_y1"], y1)
+                    if (
+                        state["page"] == page_no
+                        and block_is_bottom
+                        and line_bbox is not None
+                        and line_bbox[1] < page_height * 0.4
+                        and line_bbox[1] < block_bbox[1] - page_height * 0.2
+                    ):
+                        state["page"] += 1
                     for span in line.get("spans") or []:
                         if (span.get("type") or "") in _SKIP_SPAN_TYPES:
                             continue
@@ -771,8 +775,48 @@ def _overlap_area(box: pymupdf.Rect, obstacles: Iterable[pymupdf.Rect]) -> float
     return total
 
 
+class _PageDrawer:
+    """按「显示坐标」（旋转后）在页面上绘制。
+
+    MinerU 的 bbox 与标注数据都基于页面显示方向；PyMuPDF 的绘制 API 使用
+    未旋转坐标。带 ``/Rotate`` 的扫描件（如 90°）需要先把矩形、点乘以
+    ``derotation_matrix``，文字还要反向补偿旋转角，否则高亮与标签会整体
+    旋转 90° 落到错误位置。
+    """
+
+    def __init__(self, page: pymupdf.Page) -> None:
+        self.page = page
+        self.rotation = int(page.rotation or 0)
+        self.rect = page.rect
+        self._derotation = page.derotation_matrix
+
+    def _map_rect(self, rect: pymupdf.Rect) -> pymupdf.Rect:
+        mapped = pymupdf.Rect(rect)
+        if not self.rotation:
+            return mapped
+        return (mapped * self._derotation).normalize()
+
+    def _map_point(self, point: Tuple[float, float]) -> pymupdf.Point:
+        mapped = pymupdf.Point(point)
+        if not self.rotation:
+            return mapped
+        return mapped * self._derotation
+
+    def draw_rect(self, rect: pymupdf.Rect, **kwargs: Any) -> Any:
+        return self.page.draw_rect(self._map_rect(rect), **kwargs)
+
+    def insert_text(
+        self, point: Tuple[float, float], text: str, rotate: int = 0, **kwargs: Any
+    ) -> Any:
+        # 视觉方向角 = 写入角 - 页面旋转角，因此写入角需要加上页面旋转角补偿。
+        actual_rotate = (int(rotate) + self.rotation) % 360
+        return self.page.insert_text(
+            self._map_point(point), text, rotate=actual_rotate, **kwargs
+        )
+
+
 def place_tag(
-    page: pymupdf.Page,
+    page: "_PageDrawer",
     anchor: pymupdf.Rect,
     text: str,
     size: float,
@@ -834,7 +878,7 @@ def place_tag(
 
 
 def draw_figure_frame(
-    page: pymupdf.Page,
+    page: "_PageDrawer",
     figure: Dict[str, Any],
     stats: "OverlayStats",
     obstacles: List[pymupdf.Rect],
@@ -879,7 +923,7 @@ def draw_figure_frame(
 
 
 def draw_margin_note(
-    page: pymupdf.Page,
+    page: "_PageDrawer",
     text: str,
     color: Tuple[float, float, float] = MARGIN_NOTE_COLOR,
 ) -> None:
@@ -1040,27 +1084,19 @@ def apply_overlay(
 ) -> None:
     """三层绘制：高亮底色 → 高亮标签 / 页边提示 → 图表框与说明标签。"""
     label_colors = build_label_colors(plans)
-    for plan in plans:
-        rotation = doc[plan.page_no - 1].rotation
-        if rotation:
-            print(
-                f"  [提示] 第 {plan.page_no} 页带旋转（{rotation}°），"
-                "高亮按页面未旋转坐标系绘制"
-            )
-            break
 
     # 1) 半透明高亮（按标签取色）
     for plan in plans:
         fill, _tag_color = label_colors.get(
             plan.label, (HIGHLIGHT_FILL, HIGHLIGHT_TAG_COLOR)
         )
-        page = doc[plan.page_no - 1]
+        drawer = _PageDrawer(doc[plan.page_no - 1])
         for rect in plan.rects:
             padded = pymupdf.Rect(rect.x0 - 1.0, rect.y0 - 1.0, rect.x1 + 1.0, rect.y1 + 1.0)
-            padded &= page.rect
+            padded &= drawer.rect
             if padded.is_empty:
                 continue
-            page.draw_rect(
+            drawer.draw_rect(
                 padded,
                 color=None,
                 fill=fill,
@@ -1073,7 +1109,7 @@ def apply_overlay(
     for plan in plans:
         if not plan.rects:
             continue
-        page = doc[plan.page_no - 1]
+        drawer = _PageDrawer(doc[plan.page_no - 1])
         page_obstacles = obstacles.setdefault(plan.page_no, [])
         head = plan.rects[0]
         tag = f"〔{plan.label}〕"
@@ -1081,7 +1117,7 @@ def apply_overlay(
             plan.label, (HIGHLIGHT_FILL, HIGHLIGHT_TAG_COLOR)
         )
         box = place_tag(
-            page,
+            drawer,
             head,
             tag,
             HIGHLIGHT_TAG_SIZE,
@@ -1095,7 +1131,7 @@ def apply_overlay(
     # 3) 未精确定位的页边提示
     for page_no, text in notes:
         if 1 <= page_no <= doc.page_count:
-            draw_margin_note(doc[page_no - 1], text)
+            draw_margin_note(_PageDrawer(doc[page_no - 1]), text)
 
     # 4) 图/表/公式框 + 框标签
     for figure in figures:
@@ -1108,7 +1144,7 @@ def apply_overlay(
             stats.frames_skipped += 1
             continue
         page_obstacles = obstacles.setdefault(page_no, [])
-        draw_figure_frame(doc[page_no - 1], figure, stats, page_obstacles)
+        draw_figure_frame(_PageDrawer(doc[page_no - 1]), figure, stats, page_obstacles)
 
 
 # ---------------------------------------------------------------- 预览与校验

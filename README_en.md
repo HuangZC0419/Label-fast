@@ -72,7 +72,7 @@ Shared platform features: project management, JWT authentication, local model ca
 1. **Character-level index**: every character from MinerU's `middle.json` keeps its page and original bbox; pages are joined into one text stream with normalized character positions (NFKC, whitespace removed, formula delimiters `$` removed).
 2. **Locate**: the annotation text is matched as an exact substring; on failure an anchor plus `SequenceMatcher` fuzzy match keeps the character mapping.
 3. **Multiple pages, multiple boxes**: one annotation yields rectangles on several pages and lines; line clustering, x-gap splitting within a line, and **line-by-line output** (no cross-line merging) avoid covering the gaps between lines.
-4. **Cross-page correction**: MinerU sometimes appends continuation lines from the top of the next page to the previous page's paragraph block. A line is moved to the next page when its y jumps back into the upper half of the page, so cross-page annotations do not break at the page bottom.
+4. **Cross-page and rotation**: MinerU sometimes appends continuation lines from the top of the next page to the previous page's paragraph block. A line is moved to the next page when a bottom-of-page block contains top-of-page lines (left/right switches in two-column or two-page scans are not misread as page breaks); on scanned pages with `/Rotate 90°`, display coordinates are converted back to unrotated page coordinates so highlights and tags are not rotated 90°.
 5. **Completeness checks**: each annotation logs matched characters and rectangle count; partial matches warn; unmatched spans fall back to a page-margin note. Nothing is dropped silently.
 6. **Overlay output**: rectangles are clipped to page bounds and drawn as translucent highlights, plus figure/table/formula boxes and a legend; the output PDF keeps the original page count and page size.
 
@@ -84,6 +84,7 @@ The same logic is exposed by the mixed-annotation backend at `GET /api/files/{id
 - **File search**: instant dropdown in the header, jumps across projects and highlights the target file
 - **AI-assisted annotation** (optional): chapter-level document aggregation with DeepSeek suggestions for entities/relations
 - **Formula annotations**: inline formula LaTeX is indexed, so annotations containing formulas match exactly
+- **Rotated scans**: pages with `/Rotate 90°` draw highlights and tags in display coordinates; two-page scans are no longer misread as page breaks
 - **Directory migration fix**: legacy UUID folder remnants no longer produce errors on every start
 
 ## Quick start
