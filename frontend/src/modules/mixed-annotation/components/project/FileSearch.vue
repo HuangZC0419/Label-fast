@@ -100,6 +100,7 @@ function normalizeItems(payload: unknown): FileSearchItem[] {
       project_name: typeof item.project_name === 'string' ? item.project_name : '',
       file_id: fileId,
       file_name: typeof item.file_name === 'string' ? item.file_name : '',
+      standard_name: typeof item.standard_name === 'string' ? item.standard_name : '',
       status: toFileStatus(item.status),
       page_count: toCount(item.page_count),
       progress: toCount(item.progress),
@@ -505,6 +506,14 @@ function optionId(index: number): string {
                   <template v-else>{{ segment.text }}</template>
                 </template>
               </span>
+              <!-- 国标名称：缺失/空串时不渲染，保持条目原有结构。 -->
+              <span
+                v-if="item.standard_name"
+                class="file-search-standard"
+                :title="item.standard_name"
+              >
+                {{ item.standard_name }}
+              </span>
               <span class="file-search-meta">
                 <span class="file-search-project" :title="item.project_name">
                   项目：{{ item.project_name || '未命名项目' }}
@@ -709,6 +718,17 @@ function optionId(index: number): string {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--ink);
+}
+
+.file-search-standard {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-4);
 }
 
 .file-search-mark {

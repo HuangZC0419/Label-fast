@@ -36,11 +36,13 @@ from config import (
 from errors import NotFoundError, ServiceError
 from services import ocr_client
 from services.ocr_client import OcrWorkerBusy, OcrWorkerError
+from services.standard_name_service import derive_standard_name
 from storage import (
     clear_results,
     file_dir,
     get_file,
     markdown_dir,
+    markdown_path,
     source_path,
     update_file,
     update_file_if_token,
@@ -290,22 +292,29 @@ async def _install_downloaded_result(
         try:
             await asyncio.to_thread(_extract_result_zip, zip_path, staging)
             _swap_markdown_dir(meta, staging, token)
-            updated = update_file_if_token(
-                file_id,
-                token,
-                {
-                    "status": "completed",
-                    "progress": 100,
-                    "stage": "转换完成",
-                    "message": "",
-                    "error": "",
-                    "page_count": int(page_count or 0),
-                    # 终态不再持有转换令牌，防止陈旧协程覆盖结果。
-                    "conversion_token": "",
-                    # 成功后清空队列重试计数，不影响后续手动重新转换。
-                    "queue_retry_count": 0,
-                },
-            )
+            changes = {
+                "status": "completed",
+                "progress": 100,
+                "stage": "转换完成",
+                "message": "",
+                "error": "",
+                "page_count": int(page_count or 0),
+                # 终态不再持有转换令牌，防止陈旧协程覆盖结果。
+                "conversion_token": "",
+                # 成功后清空队列重试计数，不影响后续手动重新转换。
+                "queue_retry_count": 0,
+            }
+            # 转换完成后顺带识别国标名称；识别失败不影响转换结果。
+            try:
+                title = derive_standard_name(
+                    str(meta.get("name") or ""),
+                    markdown_path(meta).read_text(encoding="utf-8", errors="replace"),
+                )
+                if title:
+                    changes["standard_name"] = title
+            except Exception:
+                logger.exception("识别国标名称失败：file_id=%s", file_id)
+            updated = update_file_if_token(file_id, token, changes)
             return updated is not None
         except Exception:
             logger.exception("解压 OCR 结果失败：file_id=%s", file_id)

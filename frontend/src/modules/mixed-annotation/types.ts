@@ -22,6 +22,11 @@ export interface MixedFile {
   id: string
   project_id: string
   name: string
+  /**
+   * 该文件对应的国标中文名称（如「色漆和清漆 标准试板」），由后端识别后随 meta 原样返回。
+   * 图片文件或未能识别的文件可能缺失或为空字符串，展示处需按“无则隐藏”处理。
+   */
+  standard_name?: string
   source_type: 'pdf' | 'image'
   status: FileStatus
   progress: number
@@ -278,6 +283,8 @@ export interface FileSearchItem {
   project_name: string
   file_id: string
   file_name: string
+  /** 文件对应的国标中文名称；未识别或图片文件可能缺失或为空字符串。 */
+  standard_name?: string
   status: FileStatus
   page_count: number
   progress: number

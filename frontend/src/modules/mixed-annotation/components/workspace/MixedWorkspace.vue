@@ -1715,6 +1715,14 @@ defineExpose({
               {{ savedNotice }}
             </span>
           </div>
+          <!-- 国标中文名称：次要信息，紧跟文件标题下方，缺失时不占位。 -->
+          <span
+            v-if="file.standard_name"
+            class="mw-standard-name"
+            :title="file.standard_name"
+          >
+            {{ file.standard_name }}
+          </span>
         </div>
 
         <div class="mw-actions">
@@ -2076,9 +2084,25 @@ defineExpose({
 
 .mw-identity {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
   min-width: 0;
   flex: 0 1 auto;
+}
+
+/* 国标名称与标题同宽上限，单行省略；完整内容由 title 兜底。 */
+.mw-standard-name {
+  display: block;
+  width: 100%;
+  max-width: 260px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--mw-ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mw-title-row {
@@ -2833,6 +2857,10 @@ defineExpose({
     font-size: 14.5px;
   }
 
+  .mw-standard-name {
+    max-width: 190px;
+  }
+
   .mw-status-text {
     display: none;
   }
@@ -2841,6 +2869,10 @@ defineExpose({
 @media (max-width: 1100px) {
   /* 1100px 以下模块头换行，文件头独占一行：进一步缩短标题、隐藏保存提示。 */
   .mw-title {
+    max-width: 150px;
+  }
+
+  .mw-standard-name {
     max-width: 150px;
   }
 
@@ -2863,6 +2895,10 @@ defineExpose({
   }
 
   .mw-title {
+    max-width: 100%;
+  }
+
+  .mw-standard-name {
     max-width: 100%;
   }
 

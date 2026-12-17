@@ -20,6 +20,7 @@ _EXPECTED_KEYS = {
     "project_name",
     "file_id",
     "file_name",
+    "standard_name",
     "status",
     "page_count",
     "progress",
@@ -66,6 +67,7 @@ class FileSearchTestBase(unittest.TestCase):
         updated_at: str = "2026-06-01T00:00:00Z",
         source_filename: str | None = None,
         with_name: bool = True,
+        standard_name: str = "",
     ) -> dict:
         """创建真实文件目录与 meta.json，并写入指定的展示字段。"""
 
@@ -86,6 +88,7 @@ class FileSearchTestBase(unittest.TestCase):
             page_count=page_count,
             progress=progress,
             updated_at=updated_at,
+            standard_name=standard_name,
         )
         if source_filename is not None:
             data["source_filename"] = source_filename
@@ -304,11 +307,27 @@ class FileSearchContractTests(FileSearchTestBase):
                 "project_name": "国标v4.3黄泽川v2",
                 "file_id": created["id"],
                 "file_name": "GB_T 33061.1-2016.pdf",
+                "standard_name": "",
                 "status": "completed",
                 "page_count": 22,
                 "progress": 100,
                 "updated_at": "2026-12-07T14:12:00Z",
             },
+        )
+
+    def test_item_includes_standard_name(self) -> None:
+        project = self.new_project("项目")
+        self.create_file(
+            project["id"],
+            "GB_T 9271-2008.pdf",
+            standard_name="色漆和清漆 标准试板",
+        )
+
+        result = self.search("9271")
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(
+            result["items"][0]["standard_name"], "色漆和清漆 标准试板"
         )
 
     def test_limit_truncates_items_but_total_is_full_count(self) -> None:

@@ -161,6 +161,15 @@ watch(
             </div>
           </div>
 
+          <!-- 国标名称：没有（图片/未识别）时整行不渲染，不占位、不影响原有间距。 -->
+          <span
+            v-if="file.standard_name"
+            class="file-standard"
+            :title="file.standard_name"
+          >
+            {{ file.standard_name }}
+          </span>
+
           <div v-if="file.status === 'completed'" class="file-meta">
             <span class="file-status">
               <span class="file-status-dot" aria-hidden="true" />
@@ -193,6 +202,19 @@ watch(
 </template>
 
 <style scoped>
+/* 文件名下方的国标名称：次要信息，单行省略，完整内容走 title。 */
+.file-standard {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+
 .file-meta {
   display: flex;
   align-items: center;

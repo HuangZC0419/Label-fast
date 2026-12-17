@@ -80,6 +80,7 @@ The same logic is exposed by the mixed-annotation backend at `GET /api/files/{id
 
 ## Recent additions
 
+- **Standard names in the file list**: each file now shows its Chinese standard title — from the official public standards system when available, otherwise extracted from OCR text (including titles split across lines or noisy cover pages)
 - **Annotated PDF export**: original-layout highlights, line-level mapping, cross-page correction, formula alignment
 - **File search**: instant dropdown in the header, jumps across projects and highlights the target file
 - **AI-assisted annotation** (optional): chapter-level document aggregation with DeepSeek suggestions for entities/relations
