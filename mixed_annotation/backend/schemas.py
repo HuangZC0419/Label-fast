@@ -200,6 +200,27 @@ class AiAnnotateInput(BaseModel):
         return value
 
 
+class FileTagCreate(BaseModel):
+    """新增全局文件分类标签请求。
+
+    名称的「去空白 / 非空 / ≤ 30 字符 / 重复」属于业务契约，非法必须返回
+    400（Pydantic 校验失败会被全局处理器映射为 422），因此这里只做类型收敛，
+    校验与去重统一交给 ``storage.add_file_tag``。
+    """
+
+    name: str
+
+
+class FileTagsUpdate(BaseModel):
+    """覆盖设置单个文件的全局标签集合。
+
+    允许空数组（清空文件标签）；去重与「标签必须在当前目录中」的校验在
+    ``storage.set_file_tags`` 完成，未知标签返回 400。
+    """
+
+    tags: list[str]
+
+
 class AnnotationSpan(BaseModel):
     id: int
     start: int

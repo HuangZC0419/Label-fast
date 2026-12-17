@@ -14,7 +14,20 @@ _INTERNAL_FILE_FIELDS = {
 
 
 def serialize_file(meta: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in meta.items() if key not in _INTERNAL_FILE_FIELDS}
+    result = {
+        key: value
+        for key, value in meta.items()
+        if key not in _INTERNAL_FILE_FIELDS
+    }
+    # 全局文件分类标签：旧 meta.json 没有该字段，对外统一表现为 []；
+    # 非列表/非字符串的脏数据直接过滤，避免前端拿到不可预期的类型。
+    raw_tags = result.get("file_tags")
+    result["file_tags"] = (
+        [item for item in raw_tags if isinstance(item, str)]
+        if isinstance(raw_tags, list)
+        else []
+    )
+    return result
 
 
 def serialize_annotation(record: dict[str, Any]) -> dict[str, Any]:

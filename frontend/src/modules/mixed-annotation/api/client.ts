@@ -309,6 +309,24 @@ export async function aiAnnotate(
    ============================================================ */
 
 /**
+ * 单个全局文件分类标签的统计。
+ *
+ * 后端会把目录中所有标签（含使用数为 0 的）一并返回：
+ * - `documents`：带该标签的文件数（不要求已标注）；
+ * - `knowledge / figures / formulas / entries`：这些文件的标注统计，
+ *   其中 `formulas` 是 `figures` 中 kind=formula 的数量，
+ *   `entries = knowledge + figures`（公式已包含在 figures 内）。
+ */
+export interface FileTagSummary {
+  name: string
+  documents: number
+  knowledge: number
+  figures: number
+  formulas: number
+  entries: number
+}
+
+/**
  * `GET /api/stats/annotation-summary` 的响应。
  * `entries` 是「文本实体 + 图表/公式」的合计，由后端给出；缺失时前端按分项求和兜底。
  */
@@ -319,16 +337,41 @@ export interface AnnotationSummary {
   documents: number
   /** 文本实体条数。 */
   knowledge: number
-  /** 图表 / 公式份数。 */
+  /** 图表 / 公式份数（含公式）。 */
   figures: number
+  /** 图表 / 公式中 kind=formula 的数量，已包含在 figures 与 entries 内。 */
+  formulas: number
   /** 多模态知识总量（= knowledge + figures）。 */
   entries: number
+  /** 按全局文件分类标签拆分的统计；老后端缺失时按空数组处理。 */
+  file_tags: FileTagSummary[]
 }
 
 /** 统计字段归一化：只接受有限的正数，非法值按 0 处理，避免把 NaN 渲染到界面。 */
 function toStatCount(value: unknown): number {
   const num = Number(value)
   return Number.isFinite(num) && num > 0 ? Math.floor(num) : 0
+}
+
+/**
+ * 归一化单个标签统计：名称为空或非字符串的条目直接丢弃，
+ * 数字字段缺失/非法一律按 0 处理。
+ */
+function normalizeFileTagSummary(value: unknown): FileTagSummary | null {
+  if (!value || typeof value !== 'object') return null
+  const record = value as Record<string, unknown>
+  const name = typeof record.name === 'string' ? record.name.trim() : ''
+  if (!name) return null
+  const knowledge = toStatCount(record.knowledge)
+  const figures = toStatCount(record.figures)
+  return {
+    name,
+    documents: toStatCount(record.documents),
+    knowledge,
+    figures,
+    formulas: toStatCount(record.formulas),
+    entries: toStatCount(record.entries) || knowledge + figures,
+  }
 }
 
 /**
@@ -344,12 +387,24 @@ function normalizeAnnotationSummary(payload: unknown): AnnotationSummary {
       : {}
   const knowledge = toStatCount(record.knowledge)
   const figures = toStatCount(record.figures)
+  const fileTags: FileTagSummary[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(record.file_tags)) {
+    for (const item of record.file_tags) {
+      const tag = normalizeFileTagSummary(item)
+      if (!tag || seen.has(tag.name)) continue
+      seen.add(tag.name)
+      fileTags.push(tag)
+    }
+  }
   return {
     projects: toStatCount(record.projects),
     documents: toStatCount(record.documents),
     knowledge,
     figures,
+    formulas: toStatCount(record.formulas),
     entries: toStatCount(record.entries) || knowledge + figures,
+    file_tags: fileTags,
   }
 }
 
@@ -364,6 +419,72 @@ export async function fetchAnnotationSummary(): Promise<AnnotationSummary> {
     '/api/stats/annotation-summary',
   )
   return normalizeAnnotationSummary(payload)
+}
+
+/* ============================================================
+   全局文件分类标签目录
+   ============================================================ */
+
+/**
+ * 归一化标签字符串数组：只接受非空字符串并去重，保留后端给出的顺序。
+ *
+ * 标签目录与文件标签都属于外围能力（旧后端没有对应接口），
+ * 返回值即使混入脏数据也只应被丢弃，不能把列表渲染打崩。
+ */
+function toStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const name = item.trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    result.push(name)
+  }
+  return result
+}
+
+/** 统一从 `{ tags }` / `{ file_tags }` 响应里取字符串数组。 */
+function tagsFromPayload(payload: unknown, key: 'tags' | 'file_tags'): string[] {
+  if (!payload || typeof payload !== 'object') return []
+  return toStringArray((payload as Record<string, unknown>)[key])
+}
+
+/** 读取全局文件分类标签目录；旧后端没有该接口时会抛 404 的 ApiError。 */
+export async function fetchFileTags(): Promise<string[]> {
+  const payload = await apiFetch<{ tags?: unknown }>('/api/file-tags')
+  return tagsFromPayload(payload, 'tags')
+}
+
+/** 新建标签并返回最新目录；重名 409、名称非法 400 时抛 ApiError。 */
+export async function createFileTag(name: string): Promise<string[]> {
+  const payload = await apiFetch<{ tags?: unknown }>('/api/file-tags', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  })
+  return tagsFromPayload(payload, 'tags')
+}
+
+/** 删除标签并返回最新目录；仍被文件使用 409（detail 为后端说明）。 */
+export async function deleteFileTag(name: string): Promise<string[]> {
+  const payload = await apiFetch<{ tags?: unknown }>(
+    `/api/file-tags/${encodeURIComponent(name)}`,
+    { method: 'DELETE' },
+  )
+  return tagsFromPayload(payload, 'tags')
+}
+
+/** 覆盖设置某个文件的分类标签，返回服务端归一化后的 `file_tags`。 */
+export async function setFileTags(fileId: string, tags: string[]): Promise<string[]> {
+  const payload = await apiFetch<{ file_tags?: unknown }>(
+    `/api/files/${encodeURIComponent(fileId)}/file-tags`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ tags }),
+    },
+  )
+  return tagsFromPayload(payload, 'file_tags')
 }
 
 /* ============================================================

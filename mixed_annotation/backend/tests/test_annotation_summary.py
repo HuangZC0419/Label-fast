@@ -20,6 +20,19 @@ import storage
 # 哨兵：区分「不写 project.json」与「写入空内容」。
 _UNSET = object()
 
+# 标签目录文件缺失时回退到默认标签「机械装配」；本文件所有用例都不给文件
+# 打标签，因此期望它始终以 0 使用出现（即使没有任何项目/文件）。
+_DEFAULT_FILE_TAG_STATS = [
+    {
+        "name": "机械装配",
+        "documents": 0,
+        "knowledge": 0,
+        "figures": 0,
+        "formulas": 0,
+        "entries": 0,
+    }
+]
+
 
 class AnnotationSummaryTestBase(unittest.TestCase):
     def setUp(self) -> None:
@@ -27,13 +40,18 @@ class AnnotationSummaryTestBase(unittest.TestCase):
         self.root = Path(self._tmp.name)
         self.projects_dir = self.root / "projects"
         self.projects_dir.mkdir(parents=True, exist_ok=True)
-        self._patcher = mock.patch.object(
-            storage, "PROJECTS_DIR", self.projects_dir
-        )
-        self._patcher.start()
+        self.file_tags_path = self.root / "file_tags.json"
+        self._patchers = [
+            mock.patch.object(storage, "PROJECTS_DIR", self.projects_dir),
+            # 不读写真实数据目录的标签目录；缺失时按默认标签统计。
+            mock.patch.object(storage, "FILE_TAGS_PATH", self.file_tags_path),
+        ]
+        for patcher in self._patchers:
+            patcher.start()
 
     def tearDown(self) -> None:
-        self._patcher.stop()
+        for patcher in reversed(self._patchers):
+            patcher.stop()
         self._tmp.cleanup()
 
     # -- 构造磁盘数据 ---------------------------------------------------
@@ -105,6 +123,7 @@ class AnnotationSummaryTestBase(unittest.TestCase):
         documents: int,
         knowledge: int,
         figures: int,
+        formulas: int = 0,
     ) -> dict:
         summary = storage.annotation_summary()
         self.assertEqual(
@@ -114,7 +133,9 @@ class AnnotationSummaryTestBase(unittest.TestCase):
                 "documents": documents,
                 "knowledge": knowledge,
                 "figures": figures,
+                "formulas": formulas,
                 "entries": knowledge + figures,
+                "file_tags": _DEFAULT_FILE_TAG_STATS,
             },
         )
         return summary
@@ -171,8 +192,35 @@ class AnnotationSummaryCountTests(AnnotationSummaryTestBase):
         )
 
         self._assert_summary(
-            projects=2, documents=3, knowledge=3, figures=3
+            projects=2, documents=3, knowledge=3, figures=3, formulas=1
         )
+
+    def test_formulas_counted_separately_within_figures(self) -> None:
+        """figures 仍为 figure/table/formula 合计，formulas 只数 formula。"""
+
+        project = self._make_project("公式项目", "公式项目")
+        self._make_file(
+            project,
+            "f1",
+            {
+                "text": "正文",
+                "spans": [],
+                "relations": [],
+                "paragraphs": [],
+                "figures": [
+                    {"id": "fig1", "kind": "figure"},
+                    {"id": "tbl1", "kind": "table"},
+                    {"id": "fml1", "kind": "formula"},
+                    # 非 dict 条目不计入 figures / formulas。
+                    "坏数据",
+                ],
+            },
+        )
+
+        summary = self._assert_summary(
+            projects=1, documents=1, knowledge=0, figures=3, formulas=1
+        )
+        self.assertEqual(summary["entries"], 3)
 
     def test_files_without_annotations_are_not_counted(self) -> None:
         """无 annotations.json、空列表、只有非 dict 条目的文件都不计数。"""
@@ -306,7 +354,9 @@ class AnnotationSummaryCorruptTests(AnnotationSummaryTestBase):
                     "documents": 0,
                     "knowledge": 0,
                     "figures": 0,
+                    "formulas": 0,
                     "entries": 0,
+                    "file_tags": _DEFAULT_FILE_TAG_STATS,
                 },
             )
 
@@ -366,7 +416,9 @@ class AnnotationSummaryRouteTests(AnnotationSummaryTestBase):
                 "documents": 1,
                 "knowledge": 2,
                 "figures": 1,
+                "formulas": 0,
                 "entries": 3,
+                "file_tags": _DEFAULT_FILE_TAG_STATS,
             },
         )
 
@@ -386,7 +438,16 @@ class AnnotationSummaryRouteTests(AnnotationSummaryTestBase):
         payload = self._client().get("/api/stats/annotation-summary").json()
 
         self.assertEqual(
-            set(payload), {"projects", "documents", "knowledge", "figures", "entries"}
+            set(payload),
+            {
+                "projects",
+                "documents",
+                "knowledge",
+                "figures",
+                "formulas",
+                "entries",
+                "file_tags",
+            },
         )
         serialized = json.dumps(payload, ensure_ascii=False)
         self.assertNotIn("秘密内容", serialized)

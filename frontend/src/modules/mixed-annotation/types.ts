@@ -35,6 +35,11 @@ export interface MixedFile {
   error: string
   task_id: string
   page_count: number
+  /**
+   * 该文件命中的全局文件分类标签（目录见 `GET /api/file-tags`）。
+   * 老后端没有该字段，调用方一律按空数组处理。
+   */
+  file_tags?: string[]
   /** 是否已存在标注记录（实体/关系/段落或图表）。 */
   has_annotations?: boolean
   created_at: string

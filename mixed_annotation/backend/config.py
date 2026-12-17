@@ -20,6 +20,13 @@ DATA_DIR = Path(
 PROJECTS_INDEX_PATH = DATA_DIR / "projects.json"
 PROJECTS_DIR = DATA_DIR / "projects"
 
+# 全局文件分类标签目录（跨所有项目共享）。文件结构与其它数据文件一致：
+# ``{"tags": ["机械装配"]}``。目录文件缺失或损坏时读取回退到默认标签；
+# 首次新增标签会把默认标签一并写入，避免丢失。
+FILE_TAGS_PATH = DATA_DIR / "file_tags.json"
+# 用元组避免被调用方就地修改；storage 读取时复制为列表。
+DEFAULT_FILE_TAGS: tuple[str, ...] = ("机械装配",)
+
 FRONTEND_DIST = Path(
     os.getenv("FRONTEND_DIST", str(PROJECT_ROOT / "frontend" / "dist"))
 ).expanduser().resolve()

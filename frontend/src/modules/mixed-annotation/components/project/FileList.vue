@@ -11,6 +11,8 @@ const props = defineProps<{
   retryingId: string | null
   /** 批量导入/目录扫描期间锁定刷新、删除、重试，避免并发覆盖文件列表。 */
   busy: boolean
+  /** 全局文件分类标签目录；空数组时不渲染勾选区（旧后端没有该能力）。 */
+  tags?: string[]
   /** 搜索结果跳转后的临时高亮文件 ID（4 秒后由父组件清空），不影响选中逻辑。 */
   searchHighlightId?: string | null
 }>()
@@ -20,7 +22,26 @@ const emit = defineEmits<{
   remove: [file: MixedFile]
   retry: [file: MixedFile]
   refresh: []
+  /** 勾选/取消某个文件的分类标签；持久化与乐观更新由父组件负责。 */
+  toggleTag: [file: MixedFile, tag: string, checked: boolean]
+  /** 打开全局标签管理弹窗。 */
+  manageTags: []
 }>()
+
+/** 已勾选状态来自后端返回的 `file_tags`；缺失按空数组处理。 */
+function hasTag(file: MixedFile, tag: string): boolean {
+  return Array.isArray(file.file_tags) && file.file_tags.includes(tag)
+}
+
+/**
+ * 原生 checkbox 的 change 事件。
+ * 复选框对父级行点击/键盘冒泡已做阻断，这里只负责把结果抛给父组件；
+ * 乐观回写由父组件完成，因此这里不维护本地副本，避免两份状态打架。
+ */
+function onToggleTag(file: MixedFile, tag: string, event: Event): void {
+  const target = event.target as HTMLInputElement | null
+  emit('toggleTag', file, tag, target?.checked ?? false)
+}
 
 /** 文件列表滚动容器：搜索定位时只在列表内部滚动，避免整个页面跳动。 */
 const scrollRef = ref<HTMLElement | null>(null)
@@ -51,28 +72,51 @@ watch(
         Files <span class="panel-title-cn">文件</span>
         <span class="panel-count">{{ files.length }}</span>
       </h2>
-      <button
-        type="button"
-        class="mx-btn mx-btn-icon"
-        title="刷新文件列表"
-        :disabled="loading || busy"
-        @click="emit('refresh')"
-      >
-        <svg
-          class="file-refresh-icon"
-          :class="{ 'is-spinning': loading }"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
+      <div class="file-head-actions">
+        <button
+          type="button"
+          class="mx-btn mx-btn-icon"
+          title="管理文件分类标签"
+          aria-label="管理文件分类标签"
+          :disabled="busy"
+          @click="emit('manageTags')"
         >
-          <path d="M13 8a5 5 0 1 1-1.5-3.5" />
-          <path d="M13 2.5V5h-2.5" />
-        </svg>
-      </button>
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2.5 8.5V3.2c0-.4.3-.7.7-.7h5.3l5 5a.7.7 0 0 1 0 1l-4.1 4.1a.7.7 0 0 1-1 0l-5-5" />
+            <circle cx="5.7" cy="5.7" r="1" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="mx-btn mx-btn-icon"
+          title="刷新文件列表"
+          :disabled="loading || busy"
+          @click="emit('refresh')"
+        >
+          <svg
+            class="file-refresh-icon"
+            :class="{ 'is-spinning': loading }"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M13 8a5 5 0 1 1-1.5-3.5" />
+            <path d="M13 2.5V5h-2.5" />
+          </svg>
+        </button>
+      </div>
     </header>
 
     <div ref="scrollRef" class="file-scroll">
@@ -170,6 +214,37 @@ watch(
             {{ file.standard_name }}
           </span>
 
+          <!--
+            文件分类标签勾选：对目录中的每个标签各渲染一个小复选框，支持多选、自动换行。
+            整块阻断点击/键盘冒泡，避免点标签时触发父级行的「选中文件」。
+          -->
+          <div
+            v-if="tags && tags.length > 0"
+            class="file-tags"
+            role="group"
+            aria-label="文件分类标签"
+            @click.stop
+          >
+            <label
+              v-for="tag in tags"
+              :key="tag"
+              class="file-tag"
+              :class="{ 'is-checked': hasTag(file, tag) }"
+              :title="tag"
+            >
+              <input
+                class="file-tag-input"
+                type="checkbox"
+                :checked="hasTag(file, tag)"
+                :disabled="busy"
+                @click.stop
+                @keydown.stop
+                @change="onToggleTag(file, tag, $event)"
+              />
+              <span class="file-tag-name">{{ tag }}</span>
+            </label>
+          </div>
+
           <div v-if="file.status === 'completed'" class="file-meta">
             <span class="file-status">
               <span class="file-status-dot" aria-hidden="true" />
@@ -202,6 +277,73 @@ watch(
 </template>
 
 <style scoped>
+/* 头部右侧的两个小图标按钮：并排紧贴，避免 panel-head 的 space-between 把它们拆开。 */
+.file-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+/* 文件分类标签勾选区：紧凑、可换行，宽度不超过行内容。 */
+.file-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.file-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 0;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--ink-4);
+  cursor: pointer;
+  user-select: none;
+}
+
+.file-tag:hover {
+  color: var(--ink-2);
+}
+
+.file-tag.is-checked {
+  color: var(--ink-2);
+}
+
+.file-tag-input {
+  flex: 0 0 auto;
+  width: 11px;
+  height: 11px;
+  margin: 0;
+  accent-color: var(--signal-deep);
+  cursor: pointer;
+}
+
+.file-tag-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* 标签名过长时省略，完整名称走 label 的 title。 */
+.file-tag-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 原生 checkbox 的焦点态在个别浏览器里不明显，补一圈 signal 外框。 */
+.file-tag-input:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 1px;
+}
+
 /* 文件名下方的国标名称：次要信息，单行省略，完整内容走 title。 */
 .file-standard {
   display: block;

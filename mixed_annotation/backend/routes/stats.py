@@ -24,8 +24,19 @@ def get_annotation_summary() -> dict:
           "projects": 3,      # 有已标注文档的项目数（按项目名去重）
           "documents": 42,    # 已标注文档数（spans 或 figures 至少一条）
           "knowledge": 1560,  # 实体（spans）条目总数
-          "figures": 87,      # 图表（figures）条目总数
-          "entries": 1647     # 多模态知识总数 = knowledge + figures
+          "figures": 87,      # 图表（figures）条目总数（含图/表/公式）
+          "formulas": 12,     # figures 中 kind == "formula" 的条目数
+          "entries": 1647,    # 多模态知识总数 = knowledge + figures
+          "file_tags": [      # 全局文件分类标签统计（按标签目录顺序）
+            {
+              "name": "机械装配",
+              "documents": 12,  # 带该标签的文件数（不要求已标注）
+              "knowledge": 100,
+              "figures": 20,
+              "formulas": 3,
+              "entries": 120
+            }
+          ]
         }
 
     服务层全程只读、不加全局写锁，且跳过损坏 JSON，因此该接口不会因为

@@ -14,6 +14,7 @@ import ImportDialog from '../components/project/ImportDialog.vue'
 import ReconvertDialog from '../components/project/ReconvertDialog.vue'
 import ImportLabelsDialog from '../components/project/ImportLabelsDialog.vue'
 import InheritProjectDialog from '../components/project/InheritProjectDialog.vue'
+import FileTagManagerDialog from '../components/project/FileTagManagerDialog.vue'
 import ConfirmDialog from '../components/common/ConfirmDialog.vue'
 import EmptyState from '../components/common/EmptyState.vue'
 import MixedWorkspace from '../components/workspace/MixedWorkspace.vue'
@@ -29,6 +30,8 @@ import {
   downloadProjectExcel,
   downloadProjectZip,
   fetchAnnotationSummary,
+  fetchFileTags,
+  setFileTags,
 } from '../api/client'
 import type { AnnotationSummary } from '../api/client'
 import type {
@@ -174,6 +177,10 @@ const deleteImpactText = ref('')
 const retryingId = ref<string | null>(null)
 /** 搜索跳转后的临时高亮文件 ID；仅用于文件列表高亮，不影响选中状态。 */
 const searchHighlightId = ref<string | null>(null)
+/** 全局文件分类标签目录；空数组表示尚未加载或旧后端不提供（静默降级）。 */
+const fileTags = ref<string[]>([])
+/** 「文件分类标签管理」弹窗开关。 */
+const tagManagerOpen = ref(false)
 const notice = ref<Notice | null>(null)
 const workspaceRevision = ref(0)
 let noticeTimer: number | null = null
@@ -195,6 +202,26 @@ let dictionaryGeneration = 0
 let dictionaryRevision = 0
 /** usage 请求令牌：只接受「当前项目 + 最新一次请求」的响应，旧响应直接丢弃。 */
 let labelUsageToken = 0
+
+/**
+ * 文件分类标签的乐观同步状态（按文件串行）。
+ *
+ * - `confirmed`：服务端最后一次确认的标签集合；
+ * - `desired`：界面当前展示的最新用户意图（乐观值）；
+ * - `running`：该文件是否已有同步循环在跑。
+ *
+ * 同一文件快速连续点击时只更新 desired 并在循环里补发，避免并发 PATCH 乱序覆盖；
+ * 失败时回滚到 confirmed，而不是回滚到「上一次点击前」，保证状态始终有服务端依据。
+ */
+interface FileTagSync {
+  confirmed: string[]
+  desired: string[]
+  running: boolean
+}
+
+const fileTagSyncs = new Map<string, FileTagSync>()
+/** 标签目录接口不可用（旧后端 404 / 启动失败）：置位后不再重复请求。 */
+let fileTagsUnavailable = false
 
 const DEFAULT_CONVERSION_OPTIONS: ConversionOptions = {
   enable_table: true,
@@ -451,6 +478,8 @@ function mergeFile(next: MixedFile): void {
   const index = files.value.findIndex((file) => file.id === next.id)
   if (index >= 0) files.value[index] = next
   if (selectedFile.value?.id === next.id) selectedFile.value = next
+  // 单文件详情可能早于标签 PATCH 落库返回：在途的乐观标签优先于服务端快照。
+  overlayFileTagSync(next.id)
 }
 
 /** 从 `{file}` / 裸对象响应中提取文件，兼容后端的两种封装。 */
@@ -577,6 +606,8 @@ async function loadProjectDetail(
       ? mergeFileList(detail.files)
       : detail.files
     syncSelectedFile()
+    // 项目详情同样可能早于标签 PATCH 落库：在途的乐观标签优先，避免勾选闪回。
+    for (const fileId of fileTagSyncs.keys()) overlayFileTagSync(fileId)
     // 详情加载成功后刷新引用统计：多人协作时别人的标注可能新增缺失标签。
     void refreshLabelUsage(detail.project.id)
     return true
@@ -2410,10 +2441,133 @@ function disposeAnnotationStats(): void {
   statsRequestToken += 1
 }
 
+/* ------------------------------------------------------------------ */
+/* 全局文件分类标签（目录 + 文件勾选）                                 */
+/* ------------------------------------------------------------------ */
+
+/** 归一化标签数组：只保留字符串、去重，顺序不变。 */
+function normalizeFileTagList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const name = item.trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    result.push(name)
+  }
+  return result
+}
+
+/** 标签集合是否等价（顺序无关）。 */
+function sameTagSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(a)
+  return b.every((tag) => set.has(tag))
+}
+
+/** 把标签写回文件列表与当前选中文件（两者可能指向同一对象，赋值幂等）。 */
+function applyFileTags(fileId: string, tags: string[]): void {
+  const file = files.value.find((item) => item.id === fileId)
+  if (file) file.file_tags = [...tags]
+  if (selectedFile.value?.id === fileId) selectedFile.value.file_tags = [...tags]
+}
+
+/** 文件有未落库的乐观标签时，用界面意图覆盖刚拿到的服务端快照。 */
+function overlayFileTagSync(fileId: string): void {
+  const entry = fileTagSyncs.get(fileId)
+  if (!entry) return
+  if (!entry.running && sameTagSet(entry.desired, entry.confirmed)) return
+  applyFileTags(fileId, entry.desired)
+}
+
+/**
+ * 读取全局标签目录。
+ * 静默契约：失败不提示；404 视为后端不提供该能力，停止后续重复请求。
+ */
+async function loadFileTags(): Promise<void> {
+  if (fileTagsUnavailable) return
+  try {
+    fileTags.value = normalizeFileTagList(await fetchFileTags())
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      fileTagsUnavailable = true
+    }
+  }
+}
+
+/** 弹窗改动了目录（新增/删除成功）：同步勾选项并刷新标签统计。 */
+function handleFileTagsChanged(tags: string[]): void {
+  fileTags.value = normalizeFileTagList(tags)
+  scheduleAnnotationStatsRefresh()
+}
+
+/** 文件列表里勾选/取消一个分类标签：先乐观更新界面，再串行落库。 */
+function handleToggleFileTag(file: MixedFile, tag: string, checked: boolean): void {
+  // 目录已变化或接口不可用时忽略过期勾选，避免提交后端不认识的标签。
+  if (!fileTags.value.includes(tag)) return
+  const target = files.value.find((item) => item.id === file.id)
+  if (!target) return
+
+  let entry = fileTagSyncs.get(file.id)
+  if (!entry) {
+    const current = normalizeFileTagList(target.file_tags)
+    entry = { confirmed: [...current], desired: [...current], running: false }
+    fileTagSyncs.set(file.id, entry)
+  }
+
+  const next = checked
+    ? entry.desired.includes(tag)
+      ? entry.desired
+      : [...entry.desired, tag]
+    : entry.desired.filter((item) => item !== tag)
+  entry.desired = next
+  applyFileTags(file.id, next)
+
+  if (entry.running) return
+  entry.running = true
+  void runFileTagSync(file.id, entry)
+}
+
+/**
+ * 单文件的标签同步循环：每次发送最新的 desired；
+ * 请求成功但期间用户又点过，就继续补发，直到界面意图与服务端一致。
+ */
+async function runFileTagSync(fileId: string, entry: FileTagSync): Promise<void> {
+  let changed = false
+  try {
+    while (!sameTagSet(entry.desired, entry.confirmed)) {
+      const payload = entry.desired
+      try {
+        const saved = normalizeFileTagList(await setFileTags(fileId, payload))
+        entry.confirmed = saved
+        changed = true
+        // 请求期间又有新点击：以新的 desired 为准继续补发。
+        if (!sameTagSet(entry.desired, payload)) continue
+        entry.desired = [...saved]
+        applyFileTags(fileId, entry.desired)
+      } catch (error) {
+        // 回滚到服务端最后一次确认的状态，并提示后端 detail 原文。
+        entry.desired = [...entry.confirmed]
+        applyFileTags(fileId, entry.desired)
+        setNotice('error', messageOf(error))
+        break
+      }
+    }
+  } finally {
+    entry.running = false
+    if (sameTagSet(entry.desired, entry.confirmed)) fileTagSyncs.delete(fileId)
+    if (changed) scheduleAnnotationStatsRefresh()
+  }
+}
+
 onMounted(() => {
   void loadProjects()
   // 初始加载一次：统计是全局维度，不依赖当前选中项目。
   void loadAnnotationStats()
+  // 标签目录同样全局：旧后端没有该接口时静默降级为无标签。
+  void loadFileTags()
 })
 
 onUnmounted(() => {
@@ -2503,11 +2657,14 @@ onUnmounted(() => {
           :loading="filesLoading"
           :retrying-id="retryingId"
           :busy="importing || scanBusy"
+          :tags="fileTags"
           :search-highlight-id="searchHighlightId"
           @select="selectFile"
           @remove="deleteFile"
           @retry="retryFile"
           @refresh="refreshFiles"
+          @toggle-tag="handleToggleFileTag"
+          @manage-tags="tagManagerOpen = true"
         />
       </aside>
 
@@ -2663,6 +2820,14 @@ onUnmounted(() => {
       :busy="splitBusy"
       :error="splitError"
       @submit="submitSplit"
+    />
+
+    <!-- 全局文件分类标签管理：增删标签目录，成功后同步文件列表勾选项与统计。 -->
+    <FileTagManagerDialog
+      v-model:open="tagManagerOpen"
+      :tags="fileTags"
+      :stats="annotationStats?.file_tags ?? []"
+      @changed="handleFileTagsChanged"
     />
 
     <!-- 从其他项目导入实体标签：勾选后走字典增量保存。 -->

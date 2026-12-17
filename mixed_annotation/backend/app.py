@@ -24,6 +24,7 @@ from routes import (
     annotations,
     export,
     figures,
+    file_tags,
     files,
     labels,
     projects,
@@ -172,6 +173,9 @@ app.include_router(stats.router)
 # AI 辅助标注：同样必须早于 {full_path:path} 兜底路由注册，
 # 否则 POST /api/files/{id}/ai-annotate 会被前端静态路由截走。
 app.include_router(ai.router)
+# 全局文件分类标签：同样必须早于 {full_path:path} 兜底路由注册，
+# 否则 PATCH /api/files/{id}/file-tags 会被前端静态路由截走。
+app.include_router(file_tags.router)
 
 
 @app.get("/api/health", tags=["health"])

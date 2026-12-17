@@ -80,6 +80,7 @@ The same logic is exposed by the mixed-annotation backend at `GET /api/files/{id
 
 ## Recent additions
 
+- **File classification tags and per-tag stats**: maintain global classification tags (default: 机械装配, add/delete supported); tick files in the list to classify them. The top-left stats now break down documents and knowledge per tag and show a separate formula count
 - **Standard names in the file list**: each file now shows its Chinese standard title — from the official public standards system when available, otherwise extracted from OCR text (including titles split across lines or noisy cover pages)
 - **Annotated PDF export**: original-layout highlights, line-level mapping, cross-page correction, formula alignment
 - **File search**: instant dropdown in the header, jumps across projects and highlights the target file

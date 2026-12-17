@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { AnnotationSummary } from '../../api/client'
+import type { AnnotationSummary, FileTagSummary } from '../../api/client'
 
 /**
  * 左上角全局统计条（紧凑信息条，不是卡片）。
@@ -26,17 +26,42 @@ function formatCount(value: number | null | undefined): string {
 
 const documentsText = computed(() => formatCount(props.stats?.documents))
 const entriesText = computed(() => formatCount(props.stats?.entries))
+const formulasText = computed(() => formatCount(props.stats?.formulas))
 
-/** 「多模态知识」的悬停分项说明：文本实体 + 图表/公式 + 覆盖项目数。 */
+/** 公式计数为 0 或旧后端未提供该字段时，不占位置、不误导展示。 */
+const hasFormulas = computed(() => (props.stats?.formulas ?? 0) > 0)
+
+/**
+ * 「多模态知识」的悬停分项说明：文本实体 + 图表/公式 + 覆盖项目数。
+ * 公式属于 figures 的子集，必须明确说明它已包含在图表/公式总数内，避免被重复相加。
+ */
 const entriesTitle = computed(() => {
   const stats = props.stats
   if (!stats) return ''
   return (
     `文本实体 ${formatCount(stats.knowledge)} 条` +
     ` · 图表/公式 ${formatCount(stats.figures)} 份` +
+    (hasFormulas.value
+      ? `（其中公式 ${formatCount(stats.formulas)} 条，已包含在内）`
+      : '') +
     ` · 覆盖 ${formatCount(stats.projects)} 个项目`
   )
 })
+
+/** 按标签统计：字段缺失 / 非数组时按空数组处理，不渲染标签区。 */
+const tagStats = computed<FileTagSummary[]>(() => {
+  const list = props.stats?.file_tags
+  return Array.isArray(list) ? list : []
+})
+
+/** 标签行的悬停细分说明：文本实体 + 图表/公式（含公式）。 */
+function tagTitle(tag: FileTagSummary): string {
+  return (
+    `${formatCount(tag.documents)} 份文档` +
+    ` · 文本实体 ${formatCount(tag.knowledge)} 条` +
+    ` · 图表/公式 ${formatCount(tag.figures)} 份（其中公式 ${formatCount(tag.formulas)} 条）`
+  )
+}
 
 /** 只有「正在首次加载」或「已有统计」时才占位，失败态自然消失。 */
 const visible = computed(() => props.loading || props.stats !== null)
@@ -63,6 +88,32 @@ const showLoading = computed(() => props.loading && props.stats === null)
         <span class="stat-value">{{ entriesText }}</span>
         <span class="stat-unit">份多模态知识</span>
       </span>
+
+      <template v-if="hasFormulas">
+        <span class="stat-sep" aria-hidden="true">·</span>
+
+        <!-- 公式是 figures 的子集，单列展示但不重复计入知识总数。 -->
+        <span class="stat is-formula" title="图表/公式中 kind=formula 的数量，已包含在多模态知识内">
+          <span class="stat-label">其中公式</span>
+          <span class="stat-value">{{ formulasText }}</span>
+          <span class="stat-unit">条</span>
+        </span>
+      </template>
+
+      <!-- 每个标签一行：名称过长省略，明细走 title；使用数为 0 也照常展示。 -->
+      <div v-if="tagStats.length > 0" class="stats-tags">
+        <span
+          v-for="tag in tagStats"
+          :key="tag.name"
+          class="stats-tag is-hoverable"
+          :title="tagTitle(tag)"
+        >
+          <span class="stats-tag-name">{{ tag.name }}</span>
+          <span class="stats-tag-value">{{ formatCount(tag.documents) }} 份文档</span>
+          <span class="stats-tag-dot" aria-hidden="true">·</span>
+          <span class="stats-tag-value">{{ formatCount(tag.entries) }} 条知识</span>
+        </span>
+      </div>
     </template>
   </div>
 </template>
@@ -101,12 +152,25 @@ const showLoading = computed(() => props.loading && props.stats === null)
 }
 
 /* 第二段挂在 title 上，用手型光标提示「可悬停看分项」。 */
-.stat.is-hoverable {
+.stat.is-hoverable,
+.stats-tag.is-hoverable {
   cursor: help;
   transition: color 160ms var(--ease-out);
 }
 
-.stat.is-hoverable:hover {
+.stat.is-hoverable:hover,
+.stats-tag.is-hoverable:hover {
+  color: var(--ink-2);
+}
+
+/* 公式是补充说明，字号再收紧一档，避免喧宾夺主。 */
+.stat.is-formula .stat-label {
+  font-size: 9.5px;
+}
+
+.stat.is-formula .stat-value {
+  font-size: 11.5px;
+  font-weight: 500;
   color: var(--ink-2);
 }
 
@@ -133,8 +197,53 @@ const showLoading = computed(() => props.loading && props.stats === null)
   color: var(--line-strong);
 }
 
+/* 标签统计另起一段，独占整行宽度，内部自动换行，不横向撑破侧栏。 */
+.stats-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 10px;
+  flex-basis: 100%;
+  min-width: 0;
+  margin-top: 1px;
+}
+
+.stats-tag {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--ink-4);
+}
+
+/* 标签名过长时省略，完整名称与细分数据走 title。 */
+.stats-tag-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.stats-tag-value {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-tag-dot {
+  flex: 0 0 auto;
+  color: var(--line-strong);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .stat.is-hoverable {
+  .stat.is-hoverable,
+  .stats-tag.is-hoverable {
     transition: none;
   }
 }

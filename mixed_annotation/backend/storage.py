@@ -19,7 +19,12 @@ import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
-from config import PROJECTS_DIR, PROJECTS_INDEX_PATH
+from config import (
+    DEFAULT_FILE_TAGS,
+    FILE_TAGS_PATH,
+    PROJECTS_DIR,
+    PROJECTS_INDEX_PATH,
+)
 from errors import BadRequestError, ConflictError, NotFoundError, ServiceError
 from services.shortcut_service import merge_shortcuts, normalize_overrides
 from utils import ensure_within, utc_now
@@ -1164,6 +1169,8 @@ def create_file(
             "queue_retry_count": 0,
             "created_at": now,
             "updated_at": now,
+            # 全局文件分类标签；旧数据缺省该字段时由 serialize_file 补 []。
+            "file_tags": [],
         }
         _atomic_write_json(file_dir / "meta.json", meta)
         _cache_file_dir(fid, pid, dir_name)
@@ -2719,10 +2726,197 @@ def _scan_child_dirs(parent: Path) -> list[Path]:
     return [child for child in children if child.is_dir()]
 
 
-def annotation_summary() -> dict[str, int]:
+# ---------------------------------------------------------------------------
+# 全局文件分类标签（跨项目）
+# ---------------------------------------------------------------------------
+
+_FILE_TAG_NAME_MAX_LEN = 30
+# 读取标签目录时区分「文件缺失」与「文件内容恰好是 JSON null」。
+_MISSING_FILE_TAG_CATALOG = object()
+
+
+def _clean_file_tags(values: Any) -> list[str]:
+    """从任意 JSON 值中提取合法标签名：去空白、去重、保序，脏项忽略。"""
+
+    if not isinstance(values, (list, tuple)):
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        name = value.strip()
+        if not name or len(name) > _FILE_TAG_NAME_MAX_LEN:
+            continue
+        if name not in seen:
+            seen.add(name)
+            result.append(name)
+    return result
+
+
+def _normalize_file_tag_name(value: Any) -> str:
+    """校验单个标签名；非法抛 ``BadRequestError``（HTTP 400）。"""
+
+    name = str(value if value is not None else "").strip()
+    if not name:
+        raise BadRequestError("标签名称不能为空")
+    if len(name) > _FILE_TAG_NAME_MAX_LEN:
+        raise BadRequestError(
+            f"标签名称不能超过 {_FILE_TAG_NAME_MAX_LEN} 个字符"
+        )
+    return name
+
+
+def _default_file_tags() -> list[str]:
+    return _clean_file_tags(list(DEFAULT_FILE_TAGS))
+
+
+def _read_file_tag_catalog(*, strict: bool) -> list[str]:
+    """读取全局标签目录。
+
+    - 文件缺失：返回默认标签（不落盘，首次写入时才创建）；
+    - 文件损坏/结构不合法：``strict=True`` 抛 500，避免写操作在用户不知情时
+      用默认值覆盖已有目录；``strict=False`` 回退默认标签，保证只读接口
+      （列表/统计）不因坏文件返回 500。
+    """
+
+    if strict:
+        data: Any = _read_json(FILE_TAGS_PATH, _MISSING_FILE_TAG_CATALOG)
+    else:
+        data = _read_json_for_scan(FILE_TAGS_PATH, _MISSING_FILE_TAG_CATALOG)
+    if data is _MISSING_FILE_TAG_CATALOG:
+        return _default_file_tags()
+    if not isinstance(data, dict) or not isinstance(data.get("tags"), list):
+        if strict:
+            raise ServiceError(500, "文件标签目录格式不正确")
+        logger.warning("文件标签目录格式不正确，使用默认标签：%s", FILE_TAGS_PATH)
+        return _default_file_tags()
+    return _clean_file_tags(data.get("tags"))
+
+
+def list_file_tags() -> list[str]:
+    """返回当前全局标签目录（只读；缺失/损坏回退默认标签）。"""
+
+    return _read_file_tag_catalog(strict=False)
+
+
+def _file_tags_from_meta(meta: Any) -> list[str]:
+    """从文件 meta.json 载荷提取 file_tags；非对象/非法值按空处理。"""
+
+    if not isinstance(meta, dict):
+        return []
+    return _clean_file_tags(meta.get("file_tags"))
+
+
+def _count_file_tag_usage(tag: str) -> int:
+    """统计仍带该标签的文件数（遍历 PROJECTS_DIR，跳过损坏的 meta）。
+
+    调用方需持有 ``_LOCK``：与 ``set_file_tags`` 串行化，避免「扫描时无人使用、
+    删除后又被写入」留下目录外的悬空标签。
+    """
+
+    count = 0
+    if not PROJECTS_DIR.is_dir():
+        return 0
+    for project_dir in _scan_child_dirs(PROJECTS_DIR):
+        for file_dir in _scan_child_dirs(project_dir / "files"):
+            if not (file_dir / "meta.json").is_file():
+                continue
+            meta = _read_json_for_scan(file_dir / "meta.json", None)
+            if tag in _file_tags_from_meta(meta):
+                count += 1
+    return count
+
+
+def add_file_tag(name: str) -> list[str]:
+    """向全局标签目录新增标签并返回最新目录；重复返回 409。"""
+
+    cleaned = _normalize_file_tag_name(name)
+    with _LOCK:
+        tags = _read_file_tag_catalog(strict=True)
+        if cleaned in tags:
+            raise ConflictError(f"标签「{cleaned}」已存在")
+        tags.append(cleaned)
+        _atomic_write_json(FILE_TAGS_PATH, {"tags": tags})
+        return list(tags)
+
+
+def delete_file_tag(name: str) -> list[str]:
+    """删除未被任何文件使用的标签并返回最新目录。
+
+    不存在返回 404；仍被文件使用返回 409（detail 带使用文件数）。
+    """
+
+    cleaned = _normalize_file_tag_name(name)
+    with _LOCK:
+        tags = _read_file_tag_catalog(strict=True)
+        if cleaned not in tags:
+            raise NotFoundError(f"标签「{cleaned}」不存在")
+        usage = _count_file_tag_usage(cleaned)
+        if usage:
+            raise ConflictError(
+                f"标签「{cleaned}」仍被 {usage} 个文件使用，无法删除"
+            )
+        tags.remove(cleaned)
+        _atomic_write_json(FILE_TAGS_PATH, {"tags": tags})
+        return list(tags)
+
+
+def set_file_tags(file_id: str, tags: Iterable[str]) -> list[str]:
+    """覆盖写入文件的 file_tags（去重、保序），全部标签须在当前目录中。
+
+    未知标签返回 400；文件不存在返回 404（由 ``get_file`` 抛出）。
+    写入复用 ``update_file``，因此会刷新 ``updated_at``。
+    """
+
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in tags:
+        current = _normalize_file_tag_name(raw)
+        if current not in seen:
+            seen.add(current)
+            normalized.append(current)
+
+    with _LOCK:
+        # 先确认文件存在：不存在统一 404，避免先报标签错误掩盖资源不存在。
+        get_file(file_id)
+        catalog = _read_file_tag_catalog(strict=True)
+        unknown = [tag for tag in normalized if tag not in catalog]
+        if unknown:
+            raise BadRequestError("未知的文件标签：" + "、".join(unknown))
+        updated = update_file(file_id, {"file_tags": normalized})
+        return list(updated.get("file_tags") or [])
+
+
+def _new_file_tag_stats() -> dict[str, int]:
+    return {
+        "documents": 0,
+        "knowledge": 0,
+        "figures": 0,
+        "formulas": 0,
+        "entries": 0,
+    }
+
+
+def _render_file_tag_stats(
+    catalog: list[str], tag_stats: dict[str, dict[str, int]]
+) -> list[dict[str, Any]]:
+    """按「目录顺序 + 目录外标签按名称排序」输出标签统计。"""
+
+    catalog_set = set(catalog)
+    extras = sorted(name for name in tag_stats if name not in catalog_set)
+    result: list[dict[str, Any]] = []
+    for name in [*catalog, *extras]:
+        stats = tag_stats.get(name) or _new_file_tag_stats()
+        result.append({"name": name, **stats})
+    return result
+
+
+def annotation_summary() -> dict[str, Any]:
     """扫描磁盘统计全局标注量，只返回数量，不返回任何明细。
 
-    口径与根目录 ``export_annotation_summary.py`` 完全一致：
+    全局标注口径（projects/documents/knowledge/figures/entries）与根目录
+    ``export_annotation_summary.py`` 完全一致：
     直接遍历 ``PROJECTS_DIR`` 下每个项目目录（不依赖 ``projects.json`` 索引，
     索引与磁盘不一致时也能得到真实值）；每个项目读 ``project.json`` 取
     ``name``，失败回退目录名；遍历 ``files/*/meta.json``，只有同时存在
@@ -2734,8 +2928,14 @@ def annotation_summary() -> dict[str, int]:
     - ``projects``：有已标注文档的项目名去重数
     - ``documents``：已标注文档数
     - ``knowledge``：``spans`` 中 dict 条目总数
-    - ``figures``：``figures`` 中 dict 条目总数
+    - ``figures``：``figures`` 中 dict 条目总数（figure/table/formula 合计）
+    - ``formulas``：``figures`` 中 ``kind == "formula"`` 的条目数
     - ``entries``：``knowledge + figures``（多模态知识总数）
+    - ``file_tags``：按标签目录顺序列出全部标签（含 0 使用），再按名称排序
+      追加「文件 meta 里出现但不在目录中」的标签。每项字段：
+      ``name/documents/knowledge/figures/formulas/entries``；
+      ``documents`` 只要求 meta.json 的 ``file_tags`` 含该标签（不要求已标注），
+      其余字段是该批文件 annotations 的对应统计，无标注/损坏按 0 计。
 
     性能与安全：
 
@@ -2743,23 +2943,36 @@ def annotation_summary() -> dict[str, int]:
       数秒，持有全局写锁会把上传、标注、队列等写请求全部阻塞。代价是读到
       某个正在被原子替换的文件时可能拿到旧值，对「左上角统计」可接受。
     - 损坏/不可读的 JSON 一律跳过，不让单个坏文件导致接口 500。
+    - 标签目录缺失/损坏时回退默认标签，统计接口仍返回完整结构。
     """
 
-    summary = {
+    summary: dict[str, Any] = {
         "projects": 0,
         "documents": 0,
         "knowledge": 0,
         "figures": 0,
+        "formulas": 0,
         "entries": 0,
+        "file_tags": [],
     }
+
+    # 目录里的标签即使 0 使用也要出现在结果中，并保持目录顺序。
+    catalog = _read_file_tag_catalog(strict=False)
+    tag_stats: dict[str, dict[str, int]] = {
+        name: _new_file_tag_stats() for name in catalog
+    }
+
     projects_dir = PROJECTS_DIR
     if not projects_dir.is_dir():
+        # 项目目录缺失时仍返回目录里的标签（0 使用），保持响应结构稳定。
+        summary["file_tags"] = _render_file_tag_stats(catalog, tag_stats)
         return summary
 
     annotated_projects: set[str] = set()
     documents = 0
     knowledge = 0
     figures = 0
+    formulas = 0
 
     for project_dir in _scan_child_dirs(projects_dir):
         project_meta = _read_json_for_scan(project_dir / "project.json", None)
@@ -2774,20 +2987,42 @@ def annotation_summary() -> dict[str, int]:
             # 没有 meta.json 的目录不算文件（可能是残留的半截上传目录）。
             if not (file_dir / "meta.json").is_file():
                 continue
+            # meta 损坏时按「没有标签」处理，但其标注仍可进入全局统计。
+            file_tags = _file_tags_from_meta(
+                _read_json_for_scan(file_dir / "meta.json", None)
+            )
+
             annotations = _read_json_for_scan(
                 file_dir / "annotations.json", None
             )
-            if not isinstance(annotations, dict):
-                # 无标注文件 / 标注 JSON 损坏：都按「未标注」跳过。
-                continue
-            span_count = len(_dict_list(annotations, "spans"))
-            figure_count = len(_dict_list(annotations, "figures"))
-            if not span_count and not figure_count:
-                continue
+            span_count = 0
+            figure_count = 0
+            formula_count = 0
+            if isinstance(annotations, dict):
+                span_count = len(_dict_list(annotations, "spans"))
+                figure_items = _dict_list(annotations, "figures")
+                figure_count = len(figure_items)
+                formula_count = sum(
+                    1 for item in figure_items if item.get("kind") == "formula"
+                )
 
-            project_documents += 1
-            knowledge += span_count
-            figures += figure_count
+            if span_count or figure_count:
+                project_documents += 1
+                knowledge += span_count
+                figures += figure_count
+                formulas += formula_count
+
+            # 标签统计与是否已标注无关：只要 meta 带标签就算一个文档。
+            for tag in file_tags:
+                stats = tag_stats.get(tag)
+                if stats is None:
+                    stats = _new_file_tag_stats()
+                    tag_stats[tag] = stats
+                stats["documents"] += 1
+                stats["knowledge"] += span_count
+                stats["figures"] += figure_count
+                stats["formulas"] += formula_count
+                stats["entries"] += span_count + figure_count
 
         if project_documents:
             # 按项目名去重：同名项目（目录名带 (2) 后缀）只算一个项目。
@@ -2798,5 +3033,7 @@ def annotation_summary() -> dict[str, int]:
     summary["documents"] = documents
     summary["knowledge"] = knowledge
     summary["figures"] = figures
+    summary["formulas"] = formulas
     summary["entries"] = knowledge + figures
+    summary["file_tags"] = _render_file_tag_stats(catalog, tag_stats)
     return summary

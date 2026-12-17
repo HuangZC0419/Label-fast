@@ -6,7 +6,7 @@
 annotations.json 中存在实体（spans）或图表（figures）的文件：
 
 - 每个实体单独一行：类型=知识，内容=span.text，标签=span.label；
-- 每张图表单独一行：类型=图表，内容=图表名称，标签=图/表，
+- 每张图表单独一行：类型=图表，内容=图表名称，标签=图/表/式，
   图表完整路径指向 assets/figures 下的本地文件；
 - 每行都带项目名称、文件名称、该文件的知识数/图表数、文件地址、
   标注文件路径与最后更新时间；
@@ -217,7 +217,9 @@ def collect_entries(
                         "file": file_name,
                         "type": "图表",
                         "content": figure_name(figure),
-                        "label": "表" if kind == "table" else "图",
+                        "label": (
+                            "表" if kind == "table" else ("式" if kind == "formula" else "图")
+                        ),
                         "knowledge_count": knowledge_count,
                         "figure_count": figure_count,
                         "file_path": file_path,
@@ -233,6 +235,9 @@ def collect_entries(
         "files": len(file_keys),
         "knowledge": sum(1 for item in entries if item["type"] == "知识"),
         "figures": sum(1 for item in entries if item["type"] == "图表"),
+        "formulas": sum(
+            1 for item in entries if item["type"] == "图表" and item["label"] == "式"
+        ),
         "entries": len(entries),
         "scanned_files": scanned_files,
         "skipped_unannotated": skipped_unannotated,
@@ -296,7 +301,8 @@ def write_excel(
         "%d 个项目" % stats["projects"],
         "%d 个文件" % stats["files"],
         "",
-        "知识 %d 条 / 图表 %d 张" % (stats["knowledge"], stats["figures"]),
+        "知识 %d 条 / 图表 %d 张（其中公式 %d 条）"
+        % (stats["knowledge"], stats["figures"], stats["formulas"]),
         "",
         stats["knowledge"],
         stats["figures"],
@@ -367,8 +373,14 @@ def main() -> int:
         % (stats["scanned_files"], stats["files"], stats["skipped_unannotated"])
     )
     print(
-        "  明细行：%d 行（知识 %d 条 + 图表 %d 张）；涉及 %d 个项目"
-        % (stats["entries"], stats["knowledge"], stats["figures"], stats["projects"])
+        "  明细行：%d 行（知识 %d 条 + 图表 %d 张，其中公式 %d 条）；涉及 %d 个项目"
+        % (
+            stats["entries"],
+            stats["knowledge"],
+            stats["figures"],
+            stats["formulas"],
+            stats["projects"],
+        )
     )
     if warnings:
         print("  警告（已跳过）：")
