@@ -3,12 +3,15 @@ import { computed } from 'vue'
 import type { AnnotationSummary, FileTagSummary } from '../../api/client'
 
 /**
- * 左上角全局统计条（紧凑信息条，不是卡片）。
+ * 全局统计条（紧凑信息条，不是卡片）。
+ *
+ * 位置：由 MixedAnnotationView 通过 Teleport 渲染进公共顶栏的 `#app-header-stats`，
+ * 不再占用左侧栏。顶栏只有 64px 高，因此这里固定为「总量 + 标签」两行并垂直居中。
  *
  * 职责边界：
  * - 纯展示：不请求、不重试、不弹错误；数据与加载态全部由父组件传入。
  * - 失败语义：`stats === null && !loading` 时整体不渲染，
- *   因此接口不可用（旧后端 404 / 网络失败）时页面不会出现任何异常留痕。
+ *   因此接口不可用（旧后端 404 / 网络失败）时顶栏不会出现任何异常留痕。
  * - 已有数据时的后台刷新不闪回「统计加载中…」，避免数字在视觉上反复跳变。
  */
 const props = defineProps<{
@@ -63,6 +66,19 @@ function tagTitle(tag: FileTagSummary): string {
   )
 }
 
+/**
+ * 标签行的整行兜底说明：顶栏空间不足时标签会被裁切，
+ * 悬停在裁切后的空白处能看到全部标签的用量。
+ */
+const tagsTitle = computed(() =>
+  tagStats.value
+    .map(
+      (tag) =>
+        `${tag.name} ${formatCount(tag.documents)} 份文档 · ${formatCount(tag.entries)} 条知识`,
+    )
+    .join('；'),
+)
+
 /** 只有「正在首次加载」或「已有统计」时才占位，失败态自然消失。 */
 const visible = computed(() => props.loading || props.stats !== null)
 /** 加载文案只出现在没有旧数据的首次加载，刷新期间继续展示上一份数字。 */
@@ -74,34 +90,41 @@ const showLoading = computed(() => props.loading && props.stats === null)
     <span v-if="showLoading" class="stats-loading">统计加载中…</span>
 
     <template v-else-if="stats">
-      <span class="stat">
-        <span class="stat-label">共标注</span>
-        <span class="stat-value">{{ documentsText }}</span>
-        <span class="stat-unit">份文档</span>
-      </span>
+      <!-- 第一行：总量。窄屏时空间不足由外层裁切，绝不换行撑高顶栏。 -->
+      <div class="stats-global">
+        <span class="stat">
+          <span class="stat-label">共标注</span>
+          <span class="stat-value">{{ documentsText }}</span>
+          <span class="stat-unit">份文档</span>
+        </span>
 
-      <span class="stat-sep" aria-hidden="true">·</span>
-
-      <!-- entries 是「文本实体 + 图表/公式」的合计，明细放在 title 里，保持单行紧凑。 -->
-      <span class="stat is-hoverable" :title="entriesTitle">
-        <span class="stat-label">共标注</span>
-        <span class="stat-value">{{ entriesText }}</span>
-        <span class="stat-unit">份多模态知识</span>
-      </span>
-
-      <template v-if="hasFormulas">
         <span class="stat-sep" aria-hidden="true">·</span>
 
-        <!-- 公式是 figures 的子集，单列展示但不重复计入知识总数。 -->
-        <span class="stat is-formula" title="图表/公式中 kind=formula 的数量，已包含在多模态知识内">
-          <span class="stat-label">其中公式</span>
-          <span class="stat-value">{{ formulasText }}</span>
-          <span class="stat-unit">条</span>
+        <!-- entries 是「文本实体 + 图表/公式」的合计，明细放在 title 里，保持单行紧凑。 -->
+        <span class="stat is-hoverable" :title="entriesTitle">
+          <span class="stat-label">共标注</span>
+          <span class="stat-value">{{ entriesText }}</span>
+          <span class="stat-unit">份多模态知识</span>
         </span>
-      </template>
 
-      <!-- 每个标签一行：名称过长省略，明细走 title；使用数为 0 也照常展示。 -->
-      <div v-if="tagStats.length > 0" class="stats-tags">
+        <template v-if="hasFormulas">
+          <span class="stat-sep" aria-hidden="true">·</span>
+
+          <!-- 公式是 figures 的子集，单列展示但不重复计入知识总数。 -->
+          <span class="stat is-formula" title="图表/公式中 kind=formula 的数量，已包含在多模态知识内">
+            <span class="stat-label">其中公式</span>
+            <span class="stat-value">{{ formulasText }}</span>
+            <span class="stat-unit">条</span>
+          </span>
+        </template>
+      </div>
+
+      <!-- 第二行：标签统计。单行展示，超出裁切；使用数为 0 也照常展示。 -->
+      <div
+        v-if="tagStats.length > 0"
+        class="stats-tags"
+        :title="tagsTitle"
+      >
         <span
           v-for="tag in tagStats"
           :key="tag.name"
@@ -120,29 +143,46 @@ const showLoading = computed(() => props.loading && props.stats === null)
 
 <style scoped>
 /*
- * 一行信息条：与侧栏面板共用暖纸底 / 细线分隔 / ink 与 mono 变量。
- * 刻意不加圆角与阴影——它是侧栏的元信息，不是独立卡片。
+ * 顶栏统计条：渲染进公共 AppHeader 的 #app-header-stats 宿主（Teleport）。
+ * 顶栏高 64px，这里固定两行（总量 / 标签）并垂直居中；宽度吃满宿主，
+ * 超出部分用 overflow 裁切，避免把品牌、模块标题与退出按钮挤坏。
  */
 .stats-bar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 6px;
-  flex-shrink: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  width: 100%;
   min-width: 0;
-  padding: 8px 16px 7px;
-  border-bottom: 1px solid var(--line);
+  max-width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: 0 0 0 18px;
+  border-left: 1px solid var(--line);
   font-size: 10.5px;
   line-height: 1.35;
   color: var(--ink-3);
 }
 
+/* 第一行：总量。不换行，空间不足由右端渐隐 + 裁切提示。 */
+.stats-global {
+  display: flex;
+  align-items: baseline;
+  gap: 3px 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+}
+
 .stats-loading {
   font-size: 10px;
   color: var(--ink-4);
+  white-space: nowrap;
 }
 
-/* 每个数字段整体不折行；窄侧栏时允许两段各占一行。 */
+/* 每个数字段整体不折行，由所在行统一裁切。 */
 .stat {
   display: inline-flex;
   align-items: baseline;
@@ -197,32 +237,34 @@ const showLoading = computed(() => props.loading && props.stats === null)
   color: var(--line-strong);
 }
 
-/* 标签统计另起一段，独占整行宽度，内部自动换行，不横向撑破侧栏。 */
+/* 第二行：标签统计。单行不换行，超出裁切；整行 title 兜底展示全部标签。 */
 .stats-tags {
   display: flex;
-  flex-wrap: wrap;
-  gap: 1px 10px;
-  flex-basis: 100%;
+  flex-wrap: nowrap;
+  align-items: baseline;
+  gap: 1px 12px;
   min-width: 0;
-  margin-top: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
 }
 
 .stats-tag {
   display: inline-flex;
   align-items: baseline;
   gap: 3px;
-  min-width: 0;
-  max-width: 100%;
+  flex: 0 0 auto;
   font-size: 10px;
-  line-height: 1.5;
+  line-height: 1.35;
   color: var(--ink-4);
 }
 
-/* 标签名过长时省略，完整名称与细分数据走 title。 */
+/* 标签名限制最大宽度并省略，完整名称与细分数据走 title。 */
 .stats-tag-name {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
+  max-width: 18ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -239,6 +281,58 @@ const showLoading = computed(() => props.loading && props.stats === null)
 .stats-tag-dot {
   flex: 0 0 auto;
   color: var(--line-strong);
+}
+
+/* 中等宽度：收紧字号与内边距，尽量在一行内放下总量。 */
+@media (max-width: 1100px) {
+  .stats-bar {
+    padding-left: 12px;
+  }
+
+  .stat-label,
+  .stat-unit {
+    font-size: 9.5px;
+  }
+
+  .stat-value {
+    font-size: 12px;
+  }
+
+  .stats-tags {
+    gap: 1px 9px;
+  }
+
+  .stats-tag {
+    font-size: 9.5px;
+  }
+}
+
+/*
+ * 移动端：顶栏空间有限，只保留总量行，并隐藏两处「共标注」前缀，
+ * 让数字与单位优先显示；仍放不下时由右端裁切，不会横向溢出。
+ */
+@media (max-width: 640px) {
+  .stats-bar {
+    gap: 0;
+    padding-left: 8px;
+    font-size: 9.5px;
+  }
+
+  .stats-tags {
+    display: none;
+  }
+
+  .stat:not(.is-formula) .stat-label {
+    display: none;
+  }
+
+  .stats-global {
+    gap: 2px 4px;
+  }
+
+  .stat-value {
+    font-size: 11px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

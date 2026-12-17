@@ -10,6 +10,7 @@ GB_fenlei/backend/输出/
 # Frontend
 node_modules/
 frontend/.npm-cache/
+frontend/dist/pdfjs/
 
 # Docker
 *.tar

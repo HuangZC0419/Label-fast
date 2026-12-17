@@ -174,6 +174,11 @@ python -m pytest tests -q
 混合标注后端再通过 `OCR_WORKER_URL` 调用 Worker，Worker 通过 `MINERU_API_URL`
 调用 MinerU。各服务端口被占用时应自动顺延，并以 `start.bat` 打印的实际地址为准。
 
+此外，`frontend/vite.config.ts` 内置 `pdfjsAssetsPlugin` 本地映射 `/pdfjs/cmaps/` 与
+`/pdfjs/standard_fonts/`（开发态实时提供，打包态输出至 `frontend/dist/pdfjs/`，已写入
+`.gitignore`），并为代理开启 `keepAlive` 连接池，保证内网断网环境下多页国标 PDF 预览不缺字、
+不因 Range 分片风暴出现空白页（详见 [docs/设计说明.md](docs/设计说明.md) 第 6.5 节）。
+
 ## 生产部署
 
 主仓库的 Docker 镜像**不包含**本模块。生产环境需要：

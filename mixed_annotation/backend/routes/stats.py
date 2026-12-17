@@ -29,7 +29,7 @@ def get_annotation_summary() -> dict:
           "entries": 1647,    # 多模态知识总数 = knowledge + figures
           "file_tags": [      # 全局文件分类标签统计（按标签目录顺序）
             {
-              "name": "机械装配",
+              "name": "结构装配",
               "documents": 12,  # 带该标签的文件数（不要求已标注）
               "knowledge": 100,
               "figures": 20,

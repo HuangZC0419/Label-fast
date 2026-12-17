@@ -20,11 +20,11 @@ import storage
 # 哨兵：区分「不写 project.json」与「写入空内容」。
 _UNSET = object()
 
-# 标签目录文件缺失时回退到默认标签「机械装配」；本文件所有用例都不给文件
+# 标签目录文件缺失时回退到默认标签「结构装配」；本文件所有用例都不给文件
 # 打标签，因此期望它始终以 0 使用出现（即使没有任何项目/文件）。
 _DEFAULT_FILE_TAG_STATS = [
     {
-        "name": "机械装配",
+        "name": "结构装配",
         "documents": 0,
         "knowledge": 0,
         "figures": 0,

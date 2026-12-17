@@ -2592,6 +2592,16 @@ onUnmounted(() => {
 
 <template>
   <div class="mx-root">
+    <!--
+      全局统计条：通过 Teleport 渲染到公共顶栏（AppHeader.vue 的 #app-header-stats），
+      不再占用左侧栏。`defer` 必须保留：AppHeader 与本视图在同一轮挂载，
+      普通 Teleport 会在公共顶栏插入 DOM 前就查找目标而失败，进而中断组件挂载、
+      连带项目列表与统计都不加载。接口失败时统计条自身不渲染，顶栏保持空白。
+    -->
+    <Teleport to="#app-header-stats" defer>
+      <AnnotationStatsBar :stats="annotationStats" :loading="statsLoading" />
+    </Teleport>
+
     <AppHeader
       :projects="projects"
       :current-project="currentProject"
@@ -2625,12 +2635,7 @@ onUnmounted(() => {
 
     <div class="mx-body">
       <aside class="project-sidebar" aria-label="文件">
-        <!--
-          左上角全局统计条：位于字典卡片之上，纯展示。
-          接口未就绪（404）或请求失败时组件自身不渲染，不占位、不报错。
-        -->
-        <AnnotationStatsBar :stats="annotationStats" :loading="statsLoading" />
-
+        <!-- 统计条已移到公共顶栏，侧栏从字典卡片开始，不再为统计留空。 -->
         <ProjectDictionaryCard
           v-if="currentProject"
           ref="dictionaryCardRef"

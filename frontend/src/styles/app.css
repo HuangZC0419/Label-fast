@@ -2122,6 +2122,20 @@ select.input {
   gap: 10px;
 }
 
+/*
+ * 公共顶栏扩展宿主：位于品牌与用户区之间，仅混合标注页通过 Teleport 注入统计条。
+ * flex: 1 + min-width: 0 让它吃剩余宽度而不挤压左右两侧；其他页面为空节点，零视觉影响。
+ */
+.app-header-extra {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 18px;
+  overflow: hidden;
+}
+
 .app-header .logout-btn {
   display: inline-flex;
   align-items: center;
@@ -2861,6 +2875,10 @@ select.input {
     padding: 0 20px;
   }
 
+  .app-header-extra {
+    padding: 0 12px;
+  }
+
   .login-page {
     padding: 24px;
   }
@@ -2925,6 +2943,10 @@ select.input {
   }
 
   .app-header .logout-btn {
+    padding: 0 8px;
+  }
+
+  .app-header-extra {
     padding: 0 8px;
   }
 

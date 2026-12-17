@@ -25,7 +25,7 @@ PROJECTS_DIR = DATA_DIR / "projects"
 # 首次新增标签会把默认标签一并写入，避免丢失。
 FILE_TAGS_PATH = DATA_DIR / "file_tags.json"
 # 用元组避免被调用方就地修改；storage 读取时复制为列表。
-DEFAULT_FILE_TAGS: tuple[str, ...] = ("机械装配",)
+DEFAULT_FILE_TAGS: tuple[str, ...] = ("结构装配",)
 
 FRONTEND_DIST = Path(
     os.getenv("FRONTEND_DIST", str(PROJECT_ROOT / "frontend" / "dist"))

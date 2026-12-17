@@ -18,7 +18,7 @@ import _env  # noqa: F401  # 必须在 config/storage 之前导入
 import storage
 from errors import BadRequestError, ConflictError, NotFoundError
 
-DEFAULT_TAG = "机械装配"
+DEFAULT_TAG = "结构装配"
 
 
 class FileTagTestBase(unittest.TestCase):
@@ -217,8 +217,8 @@ class FileTagCatalogStorageTests(FileTagTestBase):
             json.dumps(
                 {
                     "tags": [
-                        " 机械装配 ",
-                        "机械装配",
+                        " 结构装配 ",
+                        "结构装配",
                         "",
                         1,
                         "x" * 31,

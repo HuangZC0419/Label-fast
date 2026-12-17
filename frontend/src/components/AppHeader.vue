@@ -49,6 +49,12 @@ function handleLogout(): void {
       </div>
     </div>
 
+    <!--
+      统计宿主：公共顶栏各页面共用；只有混合标注会通过 Teleport 往里渲染统计条，
+      其他页面保持空节点（flex: 1 空白占位，不影响品牌与退出按钮的位置）。
+    -->
+    <div id="app-header-stats" class="app-header-extra"></div>
+
     <div class="user-info">
       <button type="button" class="logout-btn" @click="handleLogout">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
