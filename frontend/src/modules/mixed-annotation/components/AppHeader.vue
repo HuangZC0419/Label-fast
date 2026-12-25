@@ -1,16 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed } from 'vue'
+import { useHeaderMenu } from '../composables/useHeaderMenu'
 import type { FileSearchItem, MixedFile, Project } from '../types'
 import ProjectSwitcher from './project/ProjectSwitcher.vue'
 import FileSearch from './project/FileSearch.vue'
 
-/**
- * 混合标注模块头：项目切换器 + 设置菜单 + 导入/重新 OCR + 文件名搜索 + 工作区插槽 + 导出动作。
- *
- * 项目切换/新建由 ProjectSwitcher 负责；项目设置与删除由独立的「设置」菜单承载。
- * `workspace` 具名插槽用于承载 MixedWorkspace Teleport 过来的文件头
- * （文件标题、状态、模式切换、预览与同步滚动），从而把原来的两行合并成一行。
- */
 const props = defineProps<{
   projects: Project[]
   currentProject: Project | null
@@ -49,18 +43,20 @@ const emit = defineEmits<{
   'overlay-pdf': []
 }>()
 
-/**
- * 标注版 PDF 按钮的禁用与提示统一在这里推导：
- * 未选文件、文件未转换完成、任一导出进行中都会禁用，避免发出必然失败的请求或并发生成。
- */
-const overlayPdfDisabled = computed(
-  () =>
-    !props.selectedFile ||
-    props.selectedFile.status !== 'completed' ||
-    Boolean(props.exporting) ||
-    Boolean(props.excelExporting) ||
-    Boolean(props.overlayExporting),
+const projectLocked = computed(() => !props.currentProject || Boolean(props.projectSwitchDisabled))
+const reconvertDisabled = computed(
+  () => !props.currentProject || !props.selectedFile || props.selectedFile.status === 'converting',
 )
+const moreDisabled = computed(() => projectLocked.value && reconvertDisabled.value)
+const projectMenu = useHeaderMenu('projectMenuRoot', () => moreDisabled.value)
+
+// ZIP 和 Excel 各自防重复，标注版 PDF 生成期间需避免与其他导出任务并发启动。
+const exportBusy = computed(() => Boolean(props.exporting || props.excelExporting || props.overlayExporting))
+const zipDisabled = computed(() => !props.currentProject || props.exporting)
+const excelDisabled = computed(() => !props.projects.length || props.excelExporting)
+const overlayPdfDisabled = computed(() => props.selectedFile?.status !== 'completed' || exportBusy.value)
+const exportDisabled = computed(() => Boolean(zipDisabled.value && excelDisabled.value && overlayPdfDisabled.value))
+const exportMenu = useHeaderMenu('exportMenuRoot', () => exportDisabled.value)
 
 const overlayPdfTitle = computed(() => {
   if (!props.selectedFile) return '请先选择要导出标注版 PDF 的文件'
@@ -72,284 +68,218 @@ const overlayPdfTitle = computed(() => {
   return '把当前文件的标注叠加到原始 PDF 上并下载（首次约需 1 分钟）'
 })
 
-type MenuAction = 'settings' | 'split' | 'delete'
-
-/* ------------------------------------------------------------------ */
-/* 项目操作菜单                                                        */
-/* ------------------------------------------------------------------ */
-
-const menuOpen = ref(false)
-const menuRef = ref<HTMLElement | null>(null)
-const menuButtonRef = ref<HTMLButtonElement | null>(null)
-
-function closeMenu(): void {
-  menuOpen.value = false
-}
-
-function toggleMenu(): void {
-  if (!props.currentProject || props.projectSwitchDisabled) return
-  menuOpen.value = !menuOpen.value
-}
-
-function choose(action: MenuAction): void {
-  closeMenu()
-  // 菜单项随菜单卸载，先把焦点交回触发按钮，便于弹窗关闭后恢复焦点。
-  menuButtonRef.value?.focus()
-  if (action === 'delete') emit('delete-project')
-  else if (action === 'split') emit('split-project')
-  else emit('settings')
-}
-
-function onDocumentPointerDown(event: PointerEvent): void {
-  if (!menuOpen.value) return
-  const target = event.target as Node | null
-  if (target && menuRef.value?.contains(target)) return
-  closeMenu()
-}
-
-function onDocumentKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') closeMenu()
-}
-
-onMounted(() => {
-  document.addEventListener('pointerdown', onDocumentPointerDown)
-  document.addEventListener('keydown', onDocumentKeydown)
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('pointerdown', onDocumentPointerDown)
-  document.removeEventListener('keydown', onDocumentKeydown)
-})
 </script>
 
 <template>
   <div class="mx-header">
-    <!-- 项目切换器：触发器展示当前项目，下拉内承载列表与「新建项目」。 -->
-    <div class="header-project">
-      <ProjectSwitcher
-        :projects="projects"
-        :current-project="currentProject"
-        :project-switch-disabled="projectSwitchDisabled"
-        @select-project="emit('select-project', $event)"
-        @create="emit('create')"
-      />
-    </div>
+    <ProjectSwitcher
+      :projects="projects"
+      :current-project="currentProject"
+      :project-switch-disabled="projectSwitchDisabled"
+      @select-project="emit('select-project', $event)"
+      @create="emit('create')"
+    />
 
-    <!-- 设置菜单：项目设置与删除项目，与切换器分离。 -->
-    <div ref="menuRef" class="header-menu">
+    <div
+      ref="projectMenuRoot"
+      class="header-menu"
+      @keydown="projectMenu.onKeydown"
+      @focusout="projectMenu.onFocusout"
+    >
       <button
-        ref="menuButtonRef"
         type="button"
-        class="mx-btn header-menu-btn"
-        :disabled="!currentProject || projectSwitchDisabled"
+        class="mx-btn btn-ghost header-menu-btn"
+        :disabled="moreDisabled"
         aria-haspopup="menu"
-        :aria-expanded="menuOpen"
-        title="项目操作与设置"
-        aria-label="项目操作与设置"
-        @click="toggleMenu"
+        :aria-expanded="projectMenu.open"
+        :aria-controls="projectMenu.open ? 'mx-project-menu' : undefined"
+        title="更多操作（项目设置、拆分、重新 OCR、删除）"
+        aria-label="更多操作"
+        @click="projectMenu.toggle"
       >
         <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-          <circle cx="8" cy="3" r="1.3" />
-          <circle cx="8" cy="8" r="1.3" />
-          <circle cx="8" cy="13" r="1.3" />
+          <circle cx="3" cy="8" r="1.35" />
+          <circle cx="8" cy="8" r="1.35" />
+          <circle cx="13" cy="8" r="1.35" />
         </svg>
-        设置
       </button>
-      <div v-if="menuOpen" class="header-menu-panel" role="menu">
-        <button type="button" role="menuitem" class="header-menu-item" @click="choose('settings')">
+      <div
+        v-if="projectMenu.open"
+        id="mx-project-menu"
+        class="header-menu-panel"
+        role="menu"
+        aria-label="更多操作"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          class="header-menu-item"
+          :disabled="projectLocked"
+          @click="projectMenu.close(true); emit('settings')"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 6h3m4 0h7M3 14h7m4 0h3" />
+            <circle cx="8" cy="6" r="2" />
+            <circle cx="12" cy="14" r="2" />
+          </svg>
           项目设置
         </button>
         <button
           type="button"
           role="menuitem"
+          tabindex="-1"
           class="header-menu-item"
-          :disabled="!currentProject || splitDisabled"
+          :disabled="projectLocked || splitDisabled"
           :title="splitDisabled ? '当前项目没有可拆分的文件' : '按文件序号区间拆分为多个新项目'"
-          @click="choose('split')"
+          @click="projectMenu.close(true); emit('split-project')"
         >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M10 17v-4a7 7 0 0 0-7-7m7 7a7 7 0 0 1 7-7M3 10V3h4m10 7V3h-4" />
+          </svg>
           拆分项目
         </button>
-        <div class="header-menu-sep" role="separator"></div>
-        <button type="button" role="menuitem" class="header-menu-item is-danger" @click="choose('delete')">
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          class="header-menu-item"
+          :disabled="reconvertDisabled"
+          :title="!selectedFile ? '请先选择要重新识别的文件' : selectedFile.status === 'converting'
+            ? '文件转换中，请稍后再试' : '重新识别将清空当前文件已有的标注'"
+          @click="projectMenu.close(true); emit('reconvert')"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M16.8 8a7 7 0 1 0 .2 3.5M17 3v5h-5" />
+          </svg>
+          重新 OCR 当前文件
+        </button>
+        <div class="header-menu-sep" role="separator" />
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          class="header-menu-item is-danger"
+          :disabled="projectLocked"
+          @click="projectMenu.close(true); emit('delete-project')"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 5h14M7 5V3h6v2M5 5l1 12h8l1-12M8.5 8.5v5m3-5v5" />
+          </svg>
           删除项目
         </button>
       </div>
     </div>
 
-    <!--
-      导入入口：原来在左侧栏底部，占用纵向空间且要先把视线移到侧栏。
-      现在与「设置」同排，成为模块头的显性动作，点开即弹上传窗口。
-    -->
     <button
       type="button"
-      class="header-import"
+      class="mx-btn header-import"
       :disabled="!currentProject"
-      :title="
-        !currentProject
-          ? '请先新建或选择项目'
-          : '导入数据：PDF / 图片，支持整个文件夹'
-      "
+      :title="currentProject ? '导入 PDF、图片或整个文件夹' : '请先新建或选择项目'"
       @click="emit('import')"
     >
-      <svg
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M8 10.5V2.5" />
-        <path d="m4.8 5.7 3.2-3.2 3.2 3.2" />
-        <path d="M2.8 11v1.8a1.2 1.2 0 0 0 1.2 1.2h8a1.2 1.2 0 0 0 1.2-1.2V11" />
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M10 12V3m-4 4 4-4 4 4M3 13v2.5A1.5 1.5 0 0 0 4.5 17h11a1.5 1.5 0 0 0 1.5-1.5V13" />
       </svg>
-      导入数据
+      导入
     </button>
 
-    <!--
-      重新 OCR：紧挨「导入数据」，针对当前选中文件重新识别。
-      打开参数弹窗，可调 DPI / 解析方式 / 表格与公式识别；会清空该文件已有标注。
-    -->
-    <button
-      type="button"
-      class="header-reconvert"
-      :disabled="!selectedFile || selectedFile.status === 'converting' || !currentProject"
-      :title="
-        !currentProject
-          ? '请先选择项目'
-          : !selectedFile
-            ? '请先选择要重新识别的文件'
-            : '重新 OCR：调整识别精度后重新转换当前文件'
-      "
-      @click="emit('reconvert')"
-    >
-      <svg
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.5"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M13.6 6.6A5.6 5.6 0 1 0 14 9.2" />
-        <path d="M13.8 2.8v3.9h-3.9" />
-      </svg>
-      重新 OCR
-    </button>
-
-    <!--
-      按文件名搜索：跨项目实时匹配，结果点击后由主视图切项目、选中并高亮文件。
-      只抛 search-jump 事件，不直接依赖主视图状态，顶栏保持纯展示 + 转发层。
-    -->
     <FileSearch @jump="emit('search-jump', $event)" />
 
-    <!--
-      工作区插槽：MixedWorkspace 用 Teleport 把「文件标题 + 状态 + 视图控件」
-      搬进模块头，让模块头与工作区文件头合并为一行，省掉一整行高度留给标注区。
-    -->
+    <!-- 保留工作区的常驻挂载点，文件标题与视图控件由 MixedWorkspace 传送至此。 -->
     <div class="header-workspace">
-      <slot name="workspace" />
+      <slot name="workspace">
+        <div class="header-file" :class="{ 'is-empty': !selectedFile }" :title="selectedFile?.name">
+          <span class="file-state-dot" :class="selectedFile && `is-${selectedFile.status}`" aria-hidden="true" />
+          <span v-if="selectedFile" class="header-file-name">{{ selectedFile.name }}</span>
+          <span class="header-file-state">{{ selectedFile ? fileStatusLabel : '未选择文件' }}</span>
+        </div>
+      </slot>
     </div>
 
-    <!--
-      文件状态胶囊只在没有工作区插槽时出现：有插槽时文件标题已由工作区行展示，
-      再显示一遍既重复又占宽度。
-    -->
-    <template v-if="!$slots.workspace">
-      <div v-if="selectedFile" class="header-file" :title="selectedFile.name">
-        <span class="file-state-dot" :class="`is-${selectedFile.status}`" aria-hidden="true" />
-        <span class="header-file-name">{{ selectedFile.name }}</span>
-        <span class="header-file-state">{{ fileStatusLabel }}</span>
+    <div
+      ref="exportMenuRoot"
+      class="header-menu header-export"
+      @keydown="exportMenu.onKeydown"
+      @focusout="exportMenu.onFocusout"
+    >
+      <button
+        type="button"
+        class="mx-btn mx-btn-primary"
+        :disabled="exportDisabled"
+        :aria-busy="exportBusy"
+        aria-haspopup="menu"
+        :aria-expanded="exportMenu.open"
+        :aria-controls="exportMenu.open ? 'mx-export-menu' : undefined"
+        :title="overlayExporting ? overlayPdfTitle : '导出项目、标注明细或标注版 PDF'"
+        @click="exportMenu.toggle"
+      >
+        <span v-if="exportBusy" class="spinner spinner-sm" aria-hidden="true" />
+        <svg v-else viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M10 3v9m-4-4 4 4 4-4M3 13v2.5A1.5 1.5 0 0 0 4.5 17h11a1.5 1.5 0 0 0 1.5-1.5V13" />
+        </svg>
+        {{ exportBusy ? '导出中' : '导出' }}
+        <svg class="header-chevron" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="m4 6 4 4 4-4" />
+        </svg>
+      </button>
+      <div
+        v-if="exportMenu.open"
+        id="mx-export-menu"
+        class="header-menu-panel"
+        role="menu"
+        aria-label="导出"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          class="header-menu-item"
+          :disabled="zipDisabled"
+          :aria-busy="exporting"
+          title="将当前项目导出为 ZIP 压缩包"
+          @click="exportMenu.close(true); emit('export')"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 3h14v4H3zM4 7v10h12V7M8 10h4" />
+          </svg>
+          {{ exporting ? '当前项目导出中…' : '当前项目' }}
+          <span class="header-format">ZIP</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          class="header-menu-item"
+          :disabled="excelDisabled"
+          :aria-busy="excelExporting"
+          title="导出标注明细 Excel，可选择多个项目"
+          @click="exportMenu.close(true); emit('export-excel')"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <rect x="2.5" y="3.5" width="15" height="13" rx="1.5" />
+            <path d="M3 8h14M8 8v8m0-4h9" />
+          </svg>
+          {{ excelExporting ? '标注明细导出中…' : '标注明细（可多选项目）' }}
+          <span class="header-format">Excel</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          class="header-menu-item"
+          :disabled="overlayPdfDisabled"
+          :aria-busy="overlayExporting"
+          :title="overlayPdfTitle"
+          @click="exportMenu.close(true); emit('overlay-pdf')"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M4 2.5h7L16 7v10.5H4zM11 3v4h5M7 10.5h4M7 14h6" />
+          </svg>
+          {{ overlayExporting ? '标注版生成中…' : '当前文件（含标注）' }}
+          <span class="header-format">PDF</span>
+        </button>
       </div>
-      <div v-else class="header-file is-empty">
-        <span class="file-state-dot" aria-hidden="true" />
-        <span class="header-file-state">未选择文件</span>
-      </div>
-    </template>
-
-    <div class="header-actions">
-      <!-- Excel 次级动作：可多选项目；用 accent 描边按钮提亮，但仍弱于 ZIP 主按钮。 -->
-      <button
-        type="button"
-        class="mx-btn header-export-excel"
-        :disabled="projects.length === 0 || excelExporting"
-        title="导出标注明细 Excel（可选择多个项目）"
-        @click="emit('export-excel')"
-      >
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="2.5" y="3.5" width="11" height="9" rx="1.2" />
-          <path d="M2.5 6.6h11" />
-          <path d="M6.4 3.5v9" />
-          <path d="M6.4 9.8h7.1" />
-        </svg>
-        {{ excelExporting ? '导出中…' : '导出 Excel 表单' }}
-      </button>
-
-      <!--
-        标注版 PDF：把当前选中文件的标注叠加到原始 PDF 上。
-        使用普通 mx-btn（中性描边），层级低于 Excel 的浅橙描边与 ZIP 的实心主按钮；
-        首次生成后端需先做 OCR，可能耗时 30–90 秒，因此生成中显示 spinner + 「生成中…」。
-      -->
-      <button
-        type="button"
-        class="mx-btn header-overlay-pdf"
-        :disabled="overlayPdfDisabled"
-        :title="overlayPdfTitle"
-        :aria-busy="overlayExporting ? 'true' : 'false'"
-        @click="emit('overlay-pdf')"
-      >
-        <span v-if="overlayExporting" class="spinner spinner-sm" aria-hidden="true" />
-        <svg
-          v-else
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M3.5 2.5h5.2l3.8 3.5v7.5h-9z" />
-          <path d="M8.7 2.5V6h3.8" />
-          <path d="M5.6 9.3h3.2" />
-          <path d="M5.6 11.5h4.8" />
-        </svg>
-        {{ overlayExporting ? '生成中…' : '导出标注版 PDF' }}
-      </button>
-
-      <button
-        type="button"
-        class="mx-btn mx-btn-primary header-export"
-        :disabled="!currentProject || exporting"
-        title="导出当前项目为 ZIP"
-        @click="emit('export')"
-      >
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M8 2.5v7" />
-          <path d="m5 6.5 3 3 3-3" />
-          <path d="M3 10.5v2a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-2" />
-        </svg>
-        {{ exporting ? '导出中…' : '导出 ZIP' }}
-      </button>
     </div>
   </div>
 </template>
-

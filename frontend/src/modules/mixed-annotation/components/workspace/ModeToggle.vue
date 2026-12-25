@@ -1,12 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-
-/**
- * 工作区模式左右切换开关。
- * 外框与工具栏里的 PDF 预览按钮保持同一套容器样式；
- * 内部两个文案：左＝文本标注模式，右＝文本修改模式，滑块左右切换。
- */
-const props = defineProps<{
+defineProps<{
   mode: 'annotate' | 'edit'
   disabled?: boolean
 }>()
@@ -15,119 +8,76 @@ const emit = defineEmits<{
   toggle: []
 }>()
 
-const title = computed(() =>
-  props.mode === 'annotate'
-    ? '当前：文本标注模式，点击切换到文本修改模式'
-    : '当前：文本修改模式，点击切换到文本标注模式',
-)
+const modes = [
+  { value: 'annotate', label: '标注', title: '选择正文并标注实体和关系' },
+  { value: 'edit', label: '修订', title: '修订正文内容，保存修改会清空已有的实体和关系标注' },
+] as const
 </script>
 
 <template>
-  <button
-    type="button"
-    class="mode-switch"
-    :class="`is-${mode}`"
-    role="switch"
-    :aria-checked="mode === 'edit'"
-    :aria-label="title"
-    :title="title"
-    :disabled="disabled"
-    @click="emit('toggle')"
-  >
-    <span class="mode-switch-track">
-      <span class="mode-switch-thumb" aria-hidden="true" />
-      <span class="mode-switch-label is-annotate">文本标注模式</span>
-      <span class="mode-switch-label is-edit">文本修改模式</span>
-    </span>
-  </button>
+  <div class="mode-switch" role="group" aria-label="正文模式">
+    <button
+      v-for="item in modes"
+      :key="item.value"
+      type="button"
+      :aria-pressed="mode === item.value"
+      :title="item.title"
+      :disabled="disabled"
+      @click="mode !== item.value && emit('toggle')"
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path v-if="item.value === 'annotate'" d="M3 4a1 1 0 0 1 1-1h8l9 9a1.5 1.5 0 0 1 0 2l-7 7a1.5 1.5 0 0 1-2 0l-9-9ZM8 8h.01" />
+        <path v-else d="m15 5 4 4M4 16 17 3a2.8 2.8 0 0 1 4 4L8 20l-5 1Z" />
+      </svg>
+      {{ item.label }}
+    </button>
+  </div>
 </template>
 
 <style scoped>
 .mode-switch {
   display: inline-flex;
-  align-items: center;
-  height: 32px;
+  align-items: stretch;
+  height: 34px;
   padding: 3px;
-  border: 1px solid var(--mw-line);
   border-radius: 9px;
-  background: var(--mw-surface);
+  background: var(--mw-sunken);
+}
+
+.mode-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mw-ink-2);
+  font: inherit;
+  white-space: nowrap;
   cursor: pointer;
-  transition:
-    border-color 180ms var(--mw-ease),
-    background-color 180ms var(--mw-ease),
-    opacity 180ms var(--mw-ease);
 }
 
-.mode-switch:hover:not(:disabled) {
-  border-color: var(--mw-line-strong);
+.mode-switch button:hover:not(:disabled) {
+  color: var(--mw-signal-deep);
+}
+
+.mode-switch button[aria-pressed="true"] {
   background: var(--mw-raised);
+  color: var(--mw-signal-ink);
+  font-weight: 600;
+  box-shadow: var(--mw-shadow-xs);
+  cursor: default;
 }
 
-.mode-switch:disabled {
-  opacity: .42;
+.mode-switch button:disabled {
+  opacity: .5;
   cursor: not-allowed;
 }
 
-.mode-switch-track {
-  position: relative;
-  display: inline-grid;
-  grid-template-columns: 1fr 1fr;
-  align-items: center;
-  height: 24px;
-}
-
-.mode-switch-thumb {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 50%;
-  height: 100%;
-  border-radius: 6px;
-  transition:
-    transform 200ms var(--mw-ease),
-    background-color 200ms var(--mw-ease);
-}
-
-.mode-switch.is-annotate .mode-switch-thumb {
-  transform: translateX(0);
-  background: var(--mw-signal-soft);
-  box-shadow: inset 0 0 0 1px rgba(228, 87, 46, .2);
-}
-
-.mode-switch.is-edit .mode-switch-thumb {
-  transform: translateX(100%);
-  background: var(--mw-ink);
-}
-
-.mode-switch-label {
-  position: relative;
-  z-index: 1;
-  padding: 0 8px;
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  text-align: center;
-  white-space: nowrap;
-  color: var(--mw-ink-3);
-  transition: color 180ms var(--mw-ease);
-}
-
-.mode-switch.is-annotate .mode-switch-label.is-annotate {
-  color: var(--mw-signal-ink);
-  font-weight: 600;
-}
-
-.mode-switch.is-edit .mode-switch-label.is-edit {
-  color: #FFFDF9;
-  font-weight: 600;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .mode-switch,
-  .mode-switch-thumb,
-  .mode-switch-label {
-    transition: none;
+@container mw-head (max-width: 480px) {
+  .mode-switch svg {
+    display: none;
   }
 }
 </style>

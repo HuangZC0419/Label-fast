@@ -15,6 +15,21 @@
 /** 默认快捷键覆盖的标签数量：前 N 个标签使用数字快捷键。 */
 export const DEFAULT_SHORTCUT_COUNT = 9
 
+// 实时集合会跟随统计栏挂载和卸载，不需要在每次按键时扫描整篇文档。
+const statsPopovers =
+  typeof document !== 'undefined' && typeof CSS !== 'undefined' && CSS.supports('selector(:popover-open)')
+    ? document.getElementsByClassName('stats-details')
+    : undefined
+
+/** 让顶栏菜单和统计浮层自行处理按键，尤其不能抢先取消浏览器的 Esc 关闭行为。 */
+export function isWorkspaceOverlayActive(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest('[role="menu"], [aria-haspopup="menu"][aria-expanded="true"]')) {
+    return true
+  }
+  // 原生浮层打开时焦点可能仍停在触发器上，也可能已通过 Tab 移到别处。
+  return statsPopovers?.[0]?.matches(':popover-open') ?? false
+}
+
 /** 修饰键的规范化顺序（与后端一致）。 */
 const MODIFIER_ORDER = ['Ctrl', 'Alt', 'Shift'] as const
 

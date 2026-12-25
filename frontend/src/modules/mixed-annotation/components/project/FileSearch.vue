@@ -145,7 +145,6 @@ async function runSearch(text: string, seq: number): Promise<void> {
     activeIndex.value = list.length > 0 ? 0 : -1
     searched.value = true
     errorMessage.value = ''
-    open.value = true
   } catch (error) {
     if (seq !== requestSeq) return
     items.value = []
@@ -154,7 +153,6 @@ async function runSearch(text: string, seq: number): Promise<void> {
     searched.value = true
     errorMessage.value =
       error instanceof Error && error.message ? error.message : '搜索失败，请稍后重试'
-    open.value = true
   } finally {
     if (seq === requestSeq) loading.value = false
   }
@@ -254,7 +252,7 @@ function onInputKeydown(event: KeyboardEvent): void {
 
 function onInputFocus(): void {
   // 失焦时面板可能已被外部点击关闭；重新聚焦且仍有当前查询的结果/错误时恢复展示。
-  if (keyword.value && (items.value.length > 0 || searched.value || errorMessage.value)) {
+  if (keyword.value && (loading.value || searched.value)) {
     open.value = true
   }
 }
@@ -273,6 +271,10 @@ watch(activeIndex, (index) => {
 /* ------------------------------------------------------------------ */
 /* 点击外部关闭（仅在面板展开时挂载监听，避免常驻全局事件）            */
 /* ------------------------------------------------------------------ */
+
+function onFocusout(event: FocusEvent): void {
+  if (event.relatedTarget && !rootRef.value?.contains(event.relatedTarget as Node)) open.value = false
+}
 
 function onDocumentPointerDown(event: PointerEvent): void {
   if (!open.value) return
@@ -400,7 +402,7 @@ function optionId(index: number): string {
 </script>
 
 <template>
-  <div ref="rootRef" class="file-search">
+  <div ref="rootRef" class="file-search" @focusout="onFocusout">
     <div class="file-search-field" :class="{ 'is-open': open }">
       <svg
         class="file-search-icon"
@@ -422,7 +424,8 @@ function optionId(index: number): string {
         v-model="query"
         type="text"
         class="file-search-input"
-        placeholder="搜索文件名，如 GB_T 33061.1-2016"
+        placeholder="搜索文件名"
+        title="跨项目搜索文件名，如 GB_T 33061.1-2016"
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
@@ -492,6 +495,7 @@ function optionId(index: number): string {
               :id="optionId(index)"
               type="button"
               role="option"
+              tabindex="-1"
               class="file-search-item"
               :class="{ 'is-active': activeIndex === index }"
               :aria-selected="activeIndex === index"
@@ -538,17 +542,14 @@ function optionId(index: number): string {
 <style scoped>
 .file-search {
   position: relative;
-  flex: 0 1 300px;
-  width: 300px;
   min-width: 0;
 }
 
-/* 外观与顶栏现有控件同高（32px），聚焦时用 signal 描边提示这是可输入控件。 */
 .file-search-field {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: 34px;
   padding: 0 6px 0 9px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -573,8 +574,8 @@ function optionId(index: number): string {
 }
 
 .file-search-icon {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: 0 0 auto;
 }
 
@@ -586,14 +587,13 @@ function optionId(index: number): string {
   border: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1;
   outline: none;
 }
 
 .file-search-input::placeholder {
-  color: var(--ink-4);
-  font-size: 12px;
+  color: var(--ink-3);
 }
 
 .file-search-clear {
@@ -804,25 +804,11 @@ function optionId(index: number): string {
   }
 }
 
-/* 顶栏在 900px 以下换成多行布局：搜索框与「导入/重新 OCR」同组排序。 */
 @media (max-width: 900px) {
-  .file-search {
-    order: 3;
-    flex: 1 1 220px;
-    width: auto;
-    min-width: 180px;
-  }
-
   .file-search-panel {
     right: 0;
     left: auto;
-  }
-}
-
-@media (max-width: 640px) {
-  .file-search {
-    flex: 1 1 100%;
-    min-width: 0;
+    width: min(320px, 100cqi);
   }
 }
 </style>

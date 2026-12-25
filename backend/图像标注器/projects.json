@@ -6,8 +6,11 @@
     "image_dir": "projects/示例项目/images",
     "jsonl_path": "projects/示例项目/标注结果_qa.jsonl",
     "box_jsonl_path": "projects/示例项目/标注结果_boxes.jsonl",
-    "labels": [],
-    "last_image": ""
+    "labels": [
+      "蒙皮",
+      "长桁"
+    ],
+    "last_image": "1.jpg"
   },
   {
     "id": "2a4e4b66-a3fd-4b26-b180-f6d7217c5ba6",

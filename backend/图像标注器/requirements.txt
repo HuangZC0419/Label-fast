@@ -3,3 +3,4 @@ uvicorn
 pydantic
 python-multipart
 jinja2
+Pillow>=9.2.0

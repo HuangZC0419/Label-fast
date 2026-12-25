@@ -32,8 +32,8 @@ export class ApiError extends Error {
   }
 }
 
-/** 混合标注模块的独立网关前缀；Vite 去前缀后后端仍收到 /api/...。 */
-const API_BASE = '/mix-api'
+/** 使用同源请求，混合标注由 Vite 按 /mix-api 路径转发。 */
+const API_BASE = ''
 
 /** 把业务路径规范化为 `/mix-api/api/...` 形式。 */
 export function apiUrl(path: string): string {
@@ -42,7 +42,7 @@ export function apiUrl(path: string): string {
     normalized === '/api' || normalized.startsWith('/api/')
       ? normalized
       : `/api${normalized}`
-  return `${API_BASE}${withApi}`
+  return `${API_BASE}/mix-api${withApi}`
 }
 
 /**

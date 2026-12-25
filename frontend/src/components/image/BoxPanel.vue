@@ -27,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const labelInput = ref('')
+const labelInputEl = ref<HTMLInputElement | null>(null)
 
 const currentLabelColor = computed(() => getLabelColor(props.currentLabel, props.labels))
 
@@ -36,6 +37,16 @@ function submitLabel(): void {
   emit('add-label', value)
   labelInput.value = ''
 }
+
+/**
+ * 供父视图在标签真正加入成功后调用，释放输入框焦点。
+ * 是否添加成功由数据层判定，组件只负责焦点，失败时保持焦点便于修改。
+ */
+defineExpose({
+  releaseLabelFocus(): void {
+    labelInputEl.value?.blur()
+  },
+})
 
 // 低饱和标签色偏浅，选中态填充标签色后使用深墨文字，保证对比度可读。
 function chipStyle(name: string): Record<string, string> {
@@ -84,6 +95,7 @@ function keyBadgeStyle(name: string): Record<string, string> {
           <line x1="7" y1="7" x2="7.01" y2="7" />
         </svg>
         <input
+          ref="labelInputEl"
           v-model="labelInput"
           type="text"
           placeholder="输入标签名，按 Enter 添加"
@@ -246,7 +258,7 @@ function keyBadgeStyle(name: string): Record<string, string> {
       <div class="image-shortcut-bar">
         <span><kbd class="image-kbd">A</kbd>/<kbd class="image-kbd">D</kbd> 切换</span>
         <span><kbd class="image-kbd">1-0</kbd> 选标签</span>
-        <span><kbd class="image-kbd">Ctrl</kbd>+<kbd class="image-kbd">Enter</kbd> 保存</span>
+        <span><kbd class="image-kbd">Space</kbd> 保存</span>
       </div>
     </footer>
   </aside>

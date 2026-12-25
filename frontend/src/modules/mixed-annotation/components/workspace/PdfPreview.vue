@@ -15,7 +15,9 @@ import type {
 } from '../../types'
 import { apiUrl } from '../../api/client'
 import { buildPageAnchors, type ScrollInfo } from '../../utils/scrollSync'
+import { isWorkspaceOverlayActive } from '../../utils/shortcuts'
 import { figureKindClass, figureKindLabel } from '../../utils/figureKind'
+import { DEFAULT_CAPTURE_SHORTCUTS, type CaptureShortcuts } from '../../utils/captureShortcuts'
 
 /**
  * 原始 PDF / 图片预览。
@@ -38,6 +40,7 @@ const props = withDefaults(
   defineProps<{
     file: MixedFile
     figures?: FigureAnnotation[]
+    captureShortcuts?: CaptureShortcuts
     /**
      * 是否正在保存截图记录。
      * 公式模式拖框后仍保持激活（可连续标注），保存期间必须挡住新的拖框，
@@ -47,6 +50,7 @@ const props = withDefaults(
   }>(),
   {
     figures: () => [],
+    captureShortcuts: () => DEFAULT_CAPTURE_SHORTCUTS,
     captureBusy: false,
   },
 )
@@ -195,7 +199,7 @@ const PAGE_GAP = 18
 const SCROLL_ANCHOR_OFFSET = 12
 
 const isPdf = computed(() => props.file.source_type === 'pdf')
-const sourceLabel = computed(() => (isPdf.value ? 'PDF Source' : 'Image Source'))
+const sourceLabel = computed(() => (isPdf.value ? '原文预览' : '原图预览'))
 const sourceUrl = computed(() => {
   const id = encodeURIComponent(props.file.id)
   const version = encodeURIComponent(props.file.updated_at || '')
@@ -1641,6 +1645,7 @@ function handleKeydown(event: KeyboardEvent): void {
   if (event.defaultPrevented) return
   // Esc 退出任意一种截图模式（图片／表格、公式）。
   if (event.key === 'Escape' && captureMode.value) {
+    if (isWorkspaceOverlayActive(event.target)) return
     event.preventDefault()
     exitCaptureMode()
   }
@@ -1727,10 +1732,7 @@ onBeforeUnmount(() => {
 <template>
   <aside class="pdf-preview" aria-label="原始文件预览">
     <header class="pdf-head">
-      <div class="pdf-head-copy">
-        <span class="pdf-eyebrow">{{ sourceLabel }}</span>
-        <h2 class="pdf-title" :title="file.name">{{ file.name }}</h2>
-      </div>
+      <h2 class="pdf-title" :title="file.name">{{ sourceLabel }}</h2>
       <div class="pdf-head-actions">
         <button
           type="button"
@@ -1740,8 +1742,8 @@ onBeforeUnmount(() => {
           :aria-pressed="captureMode && captureKind === 'figure'"
           :title="
             captureMode && captureKind === 'figure'
-              ? '退出图片／表格标注（F3 或 Esc）'
-              : '拖拽框选区域并标注为图片或表格（F3）'
+              ? `退出图片或表格标注（${captureShortcuts.figure} 或 Esc）`
+              : `拖拽框选区域并标注为图片或表格（${captureShortcuts.figure}）`
           "
           @click="toggleCaptureMode"
         >
@@ -1749,29 +1751,28 @@ onBeforeUnmount(() => {
             <path d="M6 2v14a2 2 0 0 0 2 2h14" />
             <path d="M18 22V8a2 2 0 0 0-2-2H2" />
           </svg>
-          {{ captureMode && captureKind === 'figure' ? '退出标注' : '图片／表格标注' }}
-          <kbd class="head-capture-kbd" aria-hidden="true">F3</kbd>
+          {{ captureMode && captureKind === 'figure' ? '退出标注' : '图片/表格' }}
+          <kbd class="head-capture-kbd" aria-hidden="true">{{ captureShortcuts.figure }}</kbd>
         </button>
         <button
           type="button"
-          class="head-capture head-capture--formula"
+          class="head-capture"
           :class="{ 'is-active': captureMode && captureKind === 'formula' }"
           :disabled="!canCapture"
           :aria-pressed="captureMode && captureKind === 'formula'"
           :title="
             captureMode && captureKind === 'formula'
-              ? '退出公式标注（F2 或 Esc）'
-              : '拖拽框选公式区域，自动创建「公式N」记录（F2）'
+              ? `退出公式标注（${captureShortcuts.formula} 或 Esc）`
+              : `拖拽框选公式区域，自动创建「公式N」记录（${captureShortcuts.formula}）`
           "
           @click="toggleFormulaCapture"
         >
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M18 5H6l7 7-7 7h12" />
           </svg>
-          {{ captureMode && captureKind === 'formula' ? '退出公式' : '公式标注' }}
-          <kbd class="head-capture-kbd" aria-hidden="true">F2</kbd>
+          {{ captureMode && captureKind === 'formula' ? '退出公式' : '公式' }}
+          <kbd class="head-capture-kbd" aria-hidden="true">{{ captureShortcuts.formula }}</kbd>
         </button>
-        <span class="pdf-type">{{ isPdf ? 'PDF' : 'IMG' }}</span>
         <button type="button" class="icon-btn" title="关闭预览" aria-label="关闭预览" @click="emit('close')">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
             <path d="M6 6l12 12M18 6L6 18" />
@@ -1789,11 +1790,11 @@ onBeforeUnmount(() => {
       <template v-if="captureKind === 'formula'">
         <template v-if="captureBusy">正在保存上一条公式…保存完成后可继续框选（Esc 退出）</template>
         <template v-else>
-          拖拽框选公式区域（任意页均可），松手后自动创建「公式N」记录；按 Esc 或 F2 退出公式模式
+          拖拽框选公式区域（任意页均可），松手后自动创建「公式N」记录；按 Esc 或 {{ captureShortcuts.formula }} 退出公式模式
         </template>
       </template>
       <template v-else>
-        拖拽框选要标注为图片或表格的区域（任意页均可），按 Esc 或 F3 退出标注模式
+        拖拽框选要标注为图片或表格的区域（任意页均可），按 Esc 或 {{ captureShortcuts.figure }} 退出标注模式
       </template>
     </div>
     <div v-else-if="pendingCapture" class="capture-notice" role="status">
@@ -2006,46 +2007,22 @@ onBeforeUnmount(() => {
 }
 
 .pdf-head {
+  container: pdf-head / inline-size;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
-  row-gap: 8px;
+  gap: 6px 10px;
   flex-shrink: 0;
-  padding: 12px 14px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--pp-line);
-}
-
-/*
- * 顶栏现在是「标题 + 图片／表格 + 公式 + 类型章 + 关闭」，
- * 面板被拖窄时不能把按钮裁掉：标题保留最小可读宽度，
- * 两者放不下就让操作区整体换到第二行（按钮自身也允许换行兜底）。
- */
-.pdf-head-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1 1 auto;
-  min-width: 120px;
-}
-
-.pdf-eyebrow {
-  font-family: var(--pp-mono);
-  font-size: 9px;
-  font-weight: 500;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--pp-ink-3);
 }
 
 .pdf-title {
   margin: 0;
-  overflow: hidden;
   color: var(--pp-ink);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.35;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2054,154 +2031,77 @@ onBeforeUnmount(() => {
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 7px;
-  flex-shrink: 0;
+  margin-left: auto;
+  gap: 4px;
 }
 
-.pdf-type {
-  padding: 2px 6px;
-  border: 1px solid var(--pp-line);
-  border-radius: 5px;
-  background: var(--pp-sunken);
-  color: var(--pp-ink-3);
-  font-family: var(--pp-mono);
-  font-size: 8.5px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-}
-
-/*
- * 图片／表格标注是高频核心入口，按「导出 ZIP」同一套主按钮语言处理：
- * 实心 signal 橙 + 纸色字 + 600 字重，比普通工具按钮更高更宽，并且带 F3 键位徽标。
- */
 .head-capture {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 36px;
-  padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: var(--pp-signal-deep, #c44722);
-  color: #fffdf9;
+  gap: 6px;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pp-ink-2);
   font-family: inherit;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 10px 22px -16px rgba(196, 71, 34, 0.7);
-  transition:
-    background-color 180ms var(--pp-ease),
-    border-color 180ms var(--pp-ease),
-    color 180ms var(--pp-ease),
-    box-shadow 180ms var(--pp-ease),
-    transform 180ms var(--pp-ease);
 }
 
 .head-capture:hover:not(:disabled) {
-  background: var(--pp-signal, #e4572e);
-  color: #fffdf9;
-  box-shadow: 0 14px 28px -16px rgba(196, 71, 34, 0.85);
-  transform: translateY(-1px);
-}
-
-.head-capture:active:not(:disabled) {
-  transform: scale(0.985);
+  background: var(--pp-sunken);
 }
 
 .head-capture:focus-visible {
-  outline: none;
-  box-shadow:
-    0 0 0 3px rgba(228, 87, 46, 0.3),
-    0 14px 28px -16px rgba(196, 71, 34, 0.85);
+  outline: 2px solid var(--pp-signal);
+  outline-offset: 1px;
 }
 
 .head-capture:disabled {
   opacity: 0.42;
   cursor: not-allowed;
-  box-shadow: none;
 }
 
-/* 键位徽标：深橙底上用半透明白，避免比主文案更抢眼。 */
 .head-capture-kbd {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 5px;
-  border: 1px solid rgba(255, 253, 249, 0.42);
-  border-radius: 5px;
-  background: rgba(255, 253, 249, 0.16);
-  color: #fffdf9;
-  font-family: var(--pp-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  padding: 3px 4px;
+  border: 1px solid var(--pp-line);
+  border-radius: 4px;
+  color: var(--pp-ink-3);
+  font: 500 10px/1 var(--pp-mono);
 }
 
-/*
- * 标注进行中：整枚按钮换成深墨底 + 橙色描边。
- * 与 hover 的亮橙拉开差距，用户一眼能看出「现在正在框选」。
- */
-.head-capture.is-active {
-  background: var(--pp-ink);
-  border-color: rgba(228, 87, 46, 0.55);
-  color: var(--pp-paper, #f6f3ec);
-  box-shadow:
-    0 0 0 2px rgba(228, 87, 46, 0.22),
-    0 10px 22px -16px rgba(196, 71, 34, 0.6);
-}
-
+.head-capture.is-active,
 .head-capture.is-active:hover:not(:disabled) {
-  background: var(--pp-ink-2);
-  color: var(--pp-paper, #f6f3ec);
+  background: var(--pp-signal-soft);
+  color: var(--pp-signal-ink);
 }
 
-/*
- * 公式标注按钮：与「图片／表格标注」同一套语言（同高 36px、同圆角、同 F 键徽标），
- * 但降一档为次级样式——浅 signal 底 + signal 描边字，避免两个实心主按钮互相抢注意力。
- */
-.head-capture--formula {
-  border-color: rgba(196, 71, 34, 0.28);
-  background: var(--pp-signal-soft, #fbe8e1);
-  color: var(--pp-signal-ink, #8e2f14);
-  box-shadow: none;
+.pdf-head .icon-btn {
+  border-color: transparent;
+  width: 32px;
+  height: 32px;
 }
 
-.head-capture--formula:hover:not(:disabled) {
-  border-color: rgba(196, 71, 34, 0.45);
-  background: #f7ddd2;
-  color: var(--pp-signal-ink, #8e2f14);
-  box-shadow: 0 10px 22px -18px rgba(196, 71, 34, 0.7);
-  transform: translateY(-1px);
+/* 拖窄预览区时优先保留操作名称，快捷键仍可从按钮提示中查看。 */
+@container pdf-head (max-width: 340px) {
+  .head-capture-kbd {
+    display: none;
+  }
+
+  .head-capture {
+    padding: 0 5px;
+  }
 }
 
-.head-capture--formula:focus-visible {
-  outline: none;
-  box-shadow:
-    0 0 0 3px rgba(228, 87, 46, 0.22),
-    0 10px 22px -18px rgba(196, 71, 34, 0.7);
-}
-
-.head-capture--formula .head-capture-kbd {
-  border-color: rgba(196, 71, 34, 0.34);
-  background: rgba(196, 71, 34, 0.1);
-  color: var(--pp-signal-ink, #8e2f14);
-}
-
-/* 公式模式进行中：与图片模式的深墨底区分，用暖琥珀底 + signal 描边。 */
-.head-capture--formula.is-active {
-  border-color: rgba(228, 87, 46, 0.55);
-  background: var(--pp-warning-bg, #faf2e1);
-  color: var(--pp-warning, #a9761e);
-  box-shadow:
-    0 0 0 2px rgba(169, 118, 30, 0.22),
-    0 10px 22px -18px rgba(169, 118, 30, 0.6);
-}
-
-.head-capture--formula.is-active:hover:not(:disabled) {
-  background: #f6ead2;
-  color: var(--pp-warning, #a9761e);
+@container pdf-head (max-width: 270px) {
+  .head-capture svg {
+    display: none;
+  }
 }
 
 .capture-banner,

@@ -28,6 +28,7 @@ import { normalizeBlocks } from '../../utils/blocks'
 import { looksLikeGarbledMarkdown } from '../../utils/textQuality'
 import { figureKindLabel } from '../../utils/figureKind'
 import { mapScrollTop, type ScrollInfo } from '../../utils/scrollSync'
+import { isWorkspaceOverlayActive } from '../../utils/shortcuts'
 import {
   DEFAULT_CAPTURE_SHORTCUTS,
   type CaptureShortcuts,
@@ -119,8 +120,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   saved: []
   refresh: []
-  /** 标注工具条的「快捷键」按钮：向上透传到视图层打开快捷键弹窗。 */
-  'edit-shortcuts': []
   /** 疑似乱码：请求视图层用 OCR 重新转换当前文件。 */
   reconvert: []
 }>()
@@ -882,6 +881,7 @@ function handleSplitterLostCapture(): void {
 
 function handleSplitterKeydown(event: KeyboardEvent): void {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  if (isWorkspaceOverlayActive(event.target)) return
   event.preventDefault()
   const step = event.shiftKey ? 6 : 2
   // 左箭头 = 分隔条左移 = PDF 变宽。
@@ -1557,6 +1557,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
     return
   }
   event.preventDefault()
+  if (isWorkspaceOverlayActive(event.target)) return
   handlePrimarySave()
 }
 
@@ -1599,7 +1600,7 @@ function dispatchCaptureShortcut(event: KeyboardEvent, kind: CaptureKind): void 
   // 文档已就绪时一律吞掉固定功能键，避免浏览器执行默认行为；
   // 输入框、弹窗、编辑模式下只是不执行截图动作。
   event.preventDefault()
-  if (isEditableShortcutTarget(event.target)) return
+  if (isEditableShortcutTarget(event.target) || isWorkspaceOverlayActive(event.target)) return
   if (hasVisibleModal()) return
   if (mode.value !== 'annotate' || figureDialog.value || editConsentOpen.value) return
 
@@ -1701,62 +1702,52 @@ defineExpose({
       <header class="mw-toolbar">
         <div class="mw-identity">
           <div class="mw-title-row">
-            <h1 class="mw-title" :title="file.name">
+            <h1 class="mw-title" :title="[file.name, file.standard_name].filter(Boolean).join('\n')">
               {{ file.name }}
             </h1>
             <span
               class="mw-status-dot"
               :class="`is-${file.status}`"
               :title="fileStatusText"
-              aria-hidden="true"
+              role="img"
+              :aria-label="fileStatusText"
             ></span>
-            <span class="mw-status-text">{{ fileStatusText }}</span>
-            <span v-if="savedNotice" class="mw-saved-pill" role="status" aria-live="polite">
-              {{ savedNotice }}
-            </span>
+            <span v-if="!completed" class="mw-status-text">{{ fileStatusText }}</span>
           </div>
-          <!-- 国标中文名称：次要信息，紧跟文件标题下方，缺失时不占位。 -->
-          <span
-            v-if="file.standard_name"
-            class="mw-standard-name"
-            :title="file.standard_name"
-          >
-            {{ file.standard_name }}
+          <span v-if="savedNotice" class="mw-saved-pill" role="status" :title="savedNotice">
+            {{ savedNotice }}
           </span>
         </div>
 
-        <div class="mw-actions">
-          <div class="mw-controls" role="group" aria-label="工作区控制">
-            <ModeToggle
-              :mode="mode"
-              :disabled="modeToggleDisabled"
-              @toggle="toggleMode"
-            />
-            <button
-              type="button"
-              class="mw-control"
-              :class="{ 'is-toggle-active': pdfOpen }"
-              :aria-pressed="pdfOpen"
-              :disabled="!completed || !documentReady"
-              title="显示 / 隐藏原始文件预览"
-              @click="togglePdf"
-            >
-              <span class="mw-control-dot" aria-hidden="true" />
-              {{ previewLabel }}
-            </button>
-            <button
-              type="button"
-              class="mw-control"
-              :class="{ 'is-toggle-active': syncScroll && file.source_type === 'pdf' }"
-              :aria-pressed="syncScroll && file.source_type === 'pdf'"
-              :disabled="!completed || !documentReady || file.source_type !== 'pdf'"
-              title="Markdown 与 PDF 按页码对齐滚动：以每页页首为锚点，跨页时校正累计偏差（仅 PDF）"
-              @click="toggleSyncScroll"
-            >
-              <span class="mw-control-dot" aria-hidden="true" />
-              按页对齐
-            </button>
-          </div>
+        <div class="mw-controls" role="group" aria-label="工作区控制">
+          <ModeToggle :mode="mode" :disabled="modeToggleDisabled" @toggle="toggleMode" />
+          <button
+            type="button"
+            class="mw-control"
+            :aria-pressed="pdfOpen"
+            :disabled="!completed || !documentReady"
+            :title="`${pdfOpen ? '关闭' : '打开'}${previewLabel}`"
+            @click="togglePdf"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            预览
+          </button>
+          <button
+            v-if="completed && pdfInlineVisible && file.source_type === 'pdf'"
+            type="button"
+            class="mw-control"
+            :aria-pressed="syncScroll"
+            :title="`${syncScroll ? '关闭' : '开启'}正文与 PDF 的按页同步滚动`"
+            @click="toggleSyncScroll"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71m2.25 5.82a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            同步
+          </button>
         </div>
       </header>
     </Teleport>
@@ -1901,7 +1892,6 @@ defineExpose({
               @scroll-state="handleMarkdownScroll"
               @change="handleAnnotationChange"
               @ai-annotate="openAiAnnotate"
-              @edit-shortcuts="emit('edit-shortcuts')"
             >
               <template #save-status>
                 <SaveStatus :state="saveState" :error="saveError" />
@@ -1971,6 +1961,7 @@ defineExpose({
           :file="file"
           :figures="figures"
           :capture-busy="figureSubmitting"
+          :capture-shortcuts="captureShortcuts"
           @close="pdfOpen = false"
           @region-selected="handleRegionSelected"
           @figure-selected="handleFigureSelected"
@@ -2011,8 +2002,8 @@ defineExpose({
 
     <ConfirmDialog
       v-model:open="editConsentOpen"
-      title="进入编辑模式？"
-      message="进入编辑模式并自动保存 Markdown 会清空已有的实体/关系标注。图表记录与截图会保留。是否继续？"
+      title="进入修订模式？"
+      message="修订正文并自动保存后，会清空已有的实体和关系标注。图表记录与截图会保留。是否继续？"
       confirm-label="继续"
       danger
       :busy="applying"
@@ -2068,63 +2059,40 @@ defineExpose({
  * 主题变量由插槽容器（.mx-workspace-slot）提供，避免离开 .mixed-workspace 后丢色。
  */
 .mw-toolbar {
+  container: mw-head / inline-size;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
+  gap: 6px 12px;
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 0;
-  height: auto;
-  padding: 0;
-  border-bottom: none;
-  background: transparent;
-  animation: mw-fade 220ms var(--mw-ease) both;
 }
 
 .mw-identity {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
   min-width: 0;
-  flex: 0 1 auto;
-}
-
-/* 国标名称与标题同宽上限，单行省略；完整内容由 title 兜底。 */
-.mw-standard-name {
-  display: block;
-  width: 100%;
-  max-width: 260px;
-  overflow: hidden;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--mw-ink-3);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 0;
 }
 
 .mw-title-row {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-width: 0;
+  gap: 8px;
 }
 
-/* 文件名是这一行里唯一的“标题”，15px 单行省略，避免把控件挤出模块头。 */
-.mw-title {
-  margin: 0;
-  max-width: 260px;
+.mw-title,
+.mw-saved-pill {
   overflow: hidden;
-  font-family: inherit;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: 0.005em;
-  color: var(--mw-ink);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mw-title {
+  margin: 0;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--mw-ink);
 }
 
 .mw-status-dot {
@@ -2150,7 +2118,7 @@ defineExpose({
   background: var(--mw-danger);
 }
 
-/* 状态文字是辅助信息，窄屏优先让位给文件名与控件。 */
+/* 转换中、失败或排队时同步显示文字。 */
 .mw-status-text {
   flex-shrink: 0;
   font-size: 10.5px;
@@ -2160,78 +2128,51 @@ defineExpose({
 }
 
 .mw-saved-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--success-bg, #eaf4ee);
+  display: block;
   color: var(--mw-success);
-  font-size: 9.5px;
-  font-weight: 500;
-  white-space: nowrap;
+  font-size: 11px;
   animation: mw-fade 180ms var(--mw-ease) both;
 }
 
-/* 控件整体靠右：标题与控件之间由 margin-left 撑开，而不是把标题拉开。 */
-.mw-actions {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: nowrap;
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
-/* 视图控制项共用一套尺寸与状态色：
-   开关开启 = 朱砂浅底；未激活 = 白底细边。模块头里统一压到 30px 高。 */
 .mw-controls {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  flex-wrap: nowrap;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
 }
 
 .mw-control {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
   padding: 0 9px;
-  border: 1px solid var(--mw-line);
+  border: 1px solid transparent;
   border-radius: 8px;
-  background: var(--mw-surface);
+  background: transparent;
   color: var(--mw-ink-2);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
+  font: inherit;
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background-color 180ms var(--mw-ease),
-    border-color 180ms var(--mw-ease),
-    color 180ms var(--mw-ease);
-}
-
-/* 模式切换跟随模块头高度收缩：只压视觉尺寸，不改 ModeToggle 的业务逻辑。 */
-.mw-controls :deep(.mode-switch) {
-  height: 30px;
-  padding: 2px;
-  border-radius: 8px;
-}
-
-.mw-controls :deep(.mode-switch-track) {
-  height: 24px;
-}
-
-.mw-controls :deep(.mode-switch-label) {
-  padding: 0 7px;
-  font-size: 11px;
+    background-color 160ms var(--mw-ease),
+    color 160ms var(--mw-ease);
 }
 
 .mw-control:hover:not(:disabled) {
-  border-color: var(--mw-line-strong);
-  background: var(--mw-raised);
+  background: var(--mw-sunken);
+}
+
+.mw-control[aria-pressed="true"] {
+  background: var(--mw-signal-soft);
+  color: var(--mw-signal-ink);
+}
+
+.mw-control[aria-pressed="true"]:hover {
+  border-color: var(--mw-signal);
 }
 
 .mw-control:disabled {
@@ -2239,22 +2180,18 @@ defineExpose({
   cursor: not-allowed;
 }
 
-.mw-control-dot {
-  width: 5px;
-  height: 5px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--mw-ink-4);
-}
+@container mw-head (max-width: 390px) {
+  .mw-identity {
+    flex-basis: 100%;
+  }
 
-.mw-control.is-toggle-active {
-  border-color: rgba(228, 87, 46, 0.34);
-  background: var(--mw-signal-soft);
-  color: var(--mw-signal-ink);
-}
+  .mw-controls {
+    width: 100%;
+  }
 
-.mw-control.is-toggle-active .mw-control-dot {
-  background: var(--mw-signal);
+  .mw-control {
+    flex: 1;
+  }
 }
 
 /* ------------------------------------------------------------
@@ -2850,81 +2787,11 @@ defineExpose({
   }
 }
 
-@media (max-width: 1280px) {
-  /* 1280px 以下先牺牲标题宽度与状态文字，保证控件不被挤掉。 */
-  .mw-title {
-    max-width: 190px;
-    font-size: 14.5px;
-  }
-
-  .mw-standard-name {
-    max-width: 190px;
-  }
-
-  .mw-status-text {
-    display: none;
-  }
-}
-
-@media (max-width: 1100px) {
-  /* 1100px 以下模块头换行，文件头独占一行：进一步缩短标题、隐藏保存提示。 */
-  .mw-title {
-    max-width: 150px;
-  }
-
-  .mw-standard-name {
-    max-width: 150px;
-  }
-
-  .mw-saved-pill {
-    display: none;
-  }
-}
-
 @media (max-width: 760px) {
-  /* 窄屏：标题占一行，控件另起一行，仍保持“标题在上、操作在下”的阅读顺序。 */
-  .mw-toolbar {
-    flex-wrap: wrap;
-    align-items: center;
-    padding: 0;
-    gap: 6px;
-  }
-
-  .mw-identity {
-    flex: 1 1 100%;
-  }
-
-  .mw-title {
-    max-width: 100%;
-  }
-
-  .mw-standard-name {
-    max-width: 100%;
-  }
-
-  .mw-actions {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .mw-controls {
-    width: 100%;
-    flex-wrap: wrap;
-  }
-
-  .mw-control {
-    flex: 1 1 auto;
-    justify-content: center;
-  }
-
   .mw-tool {
     height: 30px;
     padding: 0 9px;
     font-size: 10.5px;
-  }
-
-  .mw-saved-pill {
-    display: none;
   }
 
   .mw-banners {
@@ -2961,7 +2828,6 @@ defineExpose({
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mw-toolbar,
   .mw-status-card,
   .mw-status-card.is-converting .mw-status-glyph,
   .mw-status-dot.is-converting,

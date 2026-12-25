@@ -33,7 +33,7 @@ function handleAssistantInput(event: Event): void {
         <span class="image-panel-eyebrow">QA Annotation</span>
         <h2 class="image-panel-title">大模型问答标注</h2>
       </div>
-      <span class="image-panel-sub">Ctrl + Enter</span>
+      <span class="image-panel-sub">Space</span>
     </header>
 
     <div class="image-panel-scroll">
@@ -98,7 +98,7 @@ function handleAssistantInput(event: Event): void {
           <polyline points="7 3 7 8 15 8" />
         </svg>
         保存并下一张
-        <span class="image-btn-hint">Ctrl+Enter</span>
+        <span class="image-btn-hint">Space</span>
       </button>
 
       <button

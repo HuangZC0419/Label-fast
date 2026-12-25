@@ -4,6 +4,9 @@ import uuid
 import zipfile
 import io
 import shutil
+import logging
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from datetime import datetime, timezone
 from fastapi import FastAPI, HTTPException, Body, Query
 from fastapi.staticfiles import StaticFiles
@@ -11,6 +14,13 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import List, Optional
+
+if __package__:
+    from .box_outputs import _valid_boxes, sync_box_outputs
+else:
+    from box_outputs import _valid_boxes, sync_box_outputs
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
@@ -106,7 +116,7 @@ def _build_default_example_project() -> Optional[Project]:
         image_dir=image_dir,
         jsonl_path=f"{DEFAULT_EXAMPLE_PROJECT_DIR}/{DEFAULT_JSONL_FILENAME}",
         box_jsonl_path=f"{DEFAULT_EXAMPLE_PROJECT_DIR}/标注结果_boxes.jsonl",
-        labels=[],
+        labels=_stored_box_labels(f"{DEFAULT_EXAMPLE_PROJECT_DIR}/标注结果_boxes.jsonl"),
         last_image="",
     )
 
@@ -128,17 +138,28 @@ def _infer_project_dir(raw_project: dict) -> str:
     return ""
 
 def _normalize_labels(labels: Optional[List[str]]) -> List[str]:
-    if not labels:
+    # 只接受列表/元组；避免损坏的 labels（如字符串）被逐字符拆分或触发不可迭代异常。
+    if not isinstance(labels, (list, tuple)):
         return []
 
     normalized = []
     seen = set()
     for label in labels:
-        value = str(label).strip()
+        if not isinstance(label, str):
+            continue
+        value = label.strip()
         if value and value not in seen:
             normalized.append(value)
             seen.add(value)
     return normalized
+
+
+def _merge_labels(*groups: Optional[List[str]]) -> List[str]:
+    """按出现顺序稳定合并多组标签并去重，已有标签顺序保持不变。"""
+    merged: List[str] = []
+    for group in groups:
+        merged.extend(group or [])
+    return _normalize_labels(merged)
 
 def _ensure_parent_dir_for_file(path: str):
     parent = os.path.dirname(_resolve_path(path))
@@ -146,7 +167,8 @@ def _ensure_parent_dir_for_file(path: str):
         os.makedirs(parent, exist_ok=True)
 
 def _ensure_project_structure(project: Project):
-    os.makedirs(_resolve_path(project.project_dir), exist_ok=True)
+    for directory in ("output", "images_out"):
+        os.makedirs(os.path.join(_resolve_path(project.project_dir), directory), exist_ok=True)
     os.makedirs(_resolve_path(project.image_dir), exist_ok=True)
     _ensure_parent_dir_for_file(project.jsonl_path)
     _ensure_parent_dir_for_file(project.box_jsonl_path)
@@ -163,6 +185,74 @@ def _set_active_project(project: Optional[Project]):
     current_config = Config(image_dir=project.image_dir, jsonl_path=project.jsonl_path)
     current_project_name = project.name
     current_project_id = project.id
+
+def _snapshot_runtime_state():
+    return (active_project, current_config, current_project_name, current_project_id)
+
+
+def _restore_runtime_state(state):
+    global active_project, current_config, current_project_name, current_project_id
+    active_project, current_config, current_project_name, current_project_id = state
+
+
+def _snapshot_files(paths: List[str]) -> dict:
+    """写操作前保存文件原始字节；不存在的文件记为 None，回滚时删除。"""
+    snapshots = {}
+    for path in paths:
+        abs_path = _resolve_path(path)
+        if abs_path in snapshots:
+            continue
+        if os.path.exists(abs_path):
+            with open(abs_path, "rb") as f:
+                snapshots[abs_path] = f.read()
+        else:
+            snapshots[abs_path] = None
+    return snapshots
+
+
+def _restore_files(snapshots: dict) -> None:
+    for abs_path, content in snapshots.items():
+        try:
+            if content is None:
+                if os.path.exists(abs_path):
+                    os.remove(abs_path)
+            else:
+                parent = os.path.dirname(abs_path)
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(abs_path, "wb") as f:
+                    f.write(content)
+        except OSError as exc:
+            logger.error("回滚文件失败 %s: %s", abs_path, exc)
+
+
+def _raw_project_id(raw_project) -> Optional[str]:
+    """仅把 dict 中非空字符串 id 视为可安全定位的登记标识。"""
+    if not isinstance(raw_project, dict):
+        return None
+    raw_id = raw_project.get("id")
+    if isinstance(raw_id, str) and raw_id:
+        return raw_id
+    return None
+
+
+def _read_registry_entries() -> Optional[List]:
+    """读取原始项目登记列表；文件存在但损坏/非 list 时拒绝写操作。"""
+    abs_path = _resolve_path(PROJECTS_FILE)
+    if not os.path.exists(abs_path):
+        return None
+    try:
+        with open(abs_path, 'r', encoding='utf-8') as f:
+            raw_entries = json.load(f)
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"项目登记文件无法读取或解析，已拒绝覆盖以保护原登记：{exc}",
+        ) from exc
+    if not isinstance(raw_entries, list):
+        raise HTTPException(status_code=409, detail="项目登记文件格式无效（应为列表），已拒绝覆盖以保护原登记")
+    return raw_entries
+
 
 def _load_active_project_from_disk() -> Optional[Project]:
     if not current_project_id:
@@ -221,7 +311,10 @@ def _normalize_project(raw_project: dict) -> Project:
     return Project(
         id=str(raw_project.get("id") or uuid.uuid4()),
         name=name,
-        labels=_normalize_labels(raw_project.get("labels", [])),
+        labels=_merge_labels(
+            _normalize_labels(raw_project.get("labels", [])),
+            _stored_box_labels(final_paths["box_jsonl_path"]),
+        ),
         last_image=str(raw_project.get("last_image", "") or "").strip(),
         **final_paths,
     )
@@ -230,6 +323,7 @@ def _find_project_by_id(projects: List[Project], project_id: str) -> Optional[Pr
     return next((project for project in projects if project.id == project_id), None)
 
 def _save_single_project(project: Project) -> Project:
+    _read_registry_entries()
     projects = load_projects()
     target = _find_project_by_id(projects, project.id)
     if target is None:
@@ -241,13 +335,14 @@ def _save_single_project(project: Project) -> Project:
     return project
 
 def _delete_single_project(project_id: str) -> None:
+    _read_registry_entries()
     projects = load_projects()
     target = _find_project_by_id(projects, project_id)
     if target is None:
         raise HTTPException(status_code=404, detail="Project not found")
 
     updated_projects = [item for item in projects if item.id != project_id]
-    save_projects(updated_projects)
+    save_projects(updated_projects, removed_ids={project_id})
 
     project_abs_dir = _resolve_path(target.project_dir)
     if os.path.isdir(project_abs_dir):
@@ -280,17 +375,69 @@ def _write_jsonl_records(path: str, records: List[dict]):
         for record in records:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+
+def _stored_box_labels(path: str) -> List[str]:
+    """从框标注 JSONL 恢复标签，坏记录/坏框逐项跳过，不影响其余数据。
+
+    框文件读取或解码失败时只放弃该文件的标签恢复，保留项目登记与项目已有词表。
+    """
+    try:
+        records = _read_jsonl_records(path)
+    except (OSError, UnicodeError) as exc:
+        logger.warning("读取框标注文件失败，跳过标签恢复并保留项目登记 %s: %s", path, exc)
+        return []
+    labels: List[str] = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        boxes = record.get("boxes")
+        if not isinstance(boxes, list):
+            continue
+        for box in boxes:
+            if not isinstance(box, dict):
+                continue
+            label = box.get("label")
+            if isinstance(label, str):
+                labels.append(label)
+    return _normalize_labels(labels)
+
+
+def _sync_box_outputs(project: Project, records: List[dict], image: Optional[str] = None,
+                      warnings: Optional[List[str]] = None) -> List[Path]:
+    """同步派生输出；可预期的 IO/格式/字体失败只记警告，不否定已持久化数据。"""
+    image_dir = _resolve_path(project.image_dir)
+    try:
+        return sync_box_outputs(
+            Path(_resolve_path(project.project_dir)), Path(image_dir),
+            _find_images_recursive(image_dir), records, image, errors=warnings,
+        )
+    except (OSError, ValueError) as exc:
+        message = f"生成图像标注输出失败：{exc}"
+        logger.warning(message)
+        if warnings is not None:
+            warnings.append(message)
+        return []
+
 def _upsert_annotation_record(path: str, image_name: str, entry: dict):
     records = _read_jsonl_records(path)
     replaced = False
     for idx, record in enumerate(records):
-        if record.get("image") == image_name:
+        if isinstance(record, dict) and record.get("image") == image_name:
             records[idx] = entry
             replaced = True
             break
     if not replaced:
         records.append(entry)
     _write_jsonl_records(path, records)
+
+def _safe_read_jsonl_records(path: str) -> List[dict]:
+    """仅用于派生状态展示：文件读取/解码失败时忽略该文件的已标注信息。"""
+    try:
+        return _read_jsonl_records(path)
+    except (OSError, UnicodeError) as exc:
+        logger.warning("读取标注文件失败，忽略该文件的已标注状态 %s: %s", path, exc)
+        return []
+
 
 def _get_labeled_images() -> set:
     """扫描当前项目的标注文件，返回已标注图片的文件名集合。"""
@@ -299,10 +446,15 @@ def _get_labeled_images() -> set:
     if project is None:
         return labeled
 
-    for record in _read_jsonl_records(project.jsonl_path) + _read_jsonl_records(project.box_jsonl_path):
-        image_name = record.get("image")
-        if image_name:
-            labeled.add(image_name)
+    labeled.update(
+        record["image"] for record in _safe_read_jsonl_records(project.jsonl_path)
+        if isinstance(record, dict) and isinstance(record.get("image"), str) and record["image"]
+    )
+    labeled.update(
+        record["image"] for record in _safe_read_jsonl_records(project.box_jsonl_path)
+        if isinstance(record, dict) and isinstance(record.get("image"), str)
+        and record["image"] and _valid_boxes(record.get("boxes"))
+    )
     return labeled
 
 
@@ -328,17 +480,30 @@ def load_projects() -> List[Project]:
 
     raw_data = []
     existing: List[Project] = []
+    # 只要读取失败或任一条目被跳过，就绝不能把减少后的列表自动写回 projects.json。
+    can_persist_normalization = True
     if os.path.exists(PROJECTS_FILE):
         try:
             with open(PROJECTS_FILE, 'r', encoding='utf-8') as f:
                 raw_data = json.load(f)
+        except Exception as e:
+            print(f"Error loading projects: {e}")
+            can_persist_normalization = False
+        else:
+            if isinstance(raw_data, list):
                 for p in raw_data:
+                    if _raw_project_id(p) is None:
+                        print("跳过缺少有效 id 或非 dict 的项目登记条目，原条目保留在登记文件中")
+                        can_persist_normalization = False
+                        continue
                     try:
                         existing.append(_normalize_project(p))
                     except Exception as pex:
                         print(f"跳过无效项目条目: {pex}")
-        except Exception as e:
-            print(f"Error loading projects: {e}")
+                        can_persist_normalization = False
+            else:
+                print("项目登记文件格式无效，跳过自动写回")
+                can_persist_normalization = False
 
     valid_projects: List[Project] = []
     for p in existing:
@@ -347,6 +512,7 @@ def load_projects() -> List[Project]:
             valid_projects.append(p)
         except OSError as e:
             print(f"跳过项目 '{p.name}'：无法创建项目目录 ({p.project_dir}): {e}")
+            can_persist_normalization = False
 
     # 示例项目目录存在但未登记时自动补入列表（幂等），并置于列表首位作为默认项目
     if not any(p.name == DEFAULT_EXAMPLE_PROJECT_NAME for p in valid_projects):
@@ -364,14 +530,51 @@ def load_projects() -> List[Project]:
         sort_keys=True,
     )
     raw_json = json.dumps(raw_data, ensure_ascii=False, sort_keys=True)
-    if normalized_json != raw_json:
+    if can_persist_normalization and normalized_json != raw_json:
         save_projects(valid_projects)
 
     return valid_projects
 
-def save_projects(projects: List[Project]):
-    with open(PROJECTS_FILE, 'w', encoding='utf-8') as f:
-        json.dump([p.model_dump() for p in projects], f, ensure_ascii=False, indent=2)
+def save_projects(projects: List[Project], removed_ids: Optional[set] = None):
+    """安全写回项目登记：拒绝覆盖损坏文件，保留无法安全解释的原始条目。
+
+    - 原文件存在但无法读取/不是 JSON 列表：抛 HTTPException(409)，不改动原文件。
+    - 原列表中的非 dict、缺少/非字符串 id、无法归一的条目原样保留。
+    - 传入的有效项目按 id 更新/追加；removed_ids 用于删除有效项目，避免被保留回来。
+    """
+    removed = set(removed_ids or ())
+    raw_entries = _read_registry_entries()
+    if raw_entries is None:
+        raw_entries = []
+
+    passed = {project.id: project for project in projects}
+    # 有效项目严格按传入顺序写出（保持原有归一化/新增顺序），再追加无法安全解释的原始条目。
+    output = [
+        project.model_dump() for project in projects
+        if project.id not in removed
+    ]
+    for raw_entry in raw_entries:
+        raw_id = _raw_project_id(raw_entry)
+        if raw_id is not None and (raw_id in removed or raw_id in passed):
+            continue
+        output.append(raw_entry)
+
+    abs_path = _resolve_path(PROJECTS_FILE)
+    parent = os.path.dirname(abs_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    temporary_path = None
+    try:
+        with NamedTemporaryFile("w", encoding="utf-8", dir=parent or ".", delete=False) as tmp:
+            temporary_path = tmp.name
+            json.dump(output, tmp, ensure_ascii=False, indent=2)
+        os.replace(temporary_path, abs_path)
+    finally:
+        if temporary_path:
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
 
 class LabelData(BaseModel):
     image: str
@@ -379,10 +582,10 @@ class LabelData(BaseModel):
     assistant_content: str
 
 class BoxItem(BaseModel):
-    x1: float
-    y1: float
-    x2: float
-    y2: float
+    x1: float = Field(allow_inf_nan=False)
+    y1: float = Field(allow_inf_nan=False)
+    x2: float = Field(allow_inf_nan=False)
+    y2: float = Field(allow_inf_nan=False)
     label: str
 
 class BoxLabelData(BaseModel):
@@ -390,7 +593,8 @@ class BoxLabelData(BaseModel):
     boxes: List[BoxItem]
 
 class SaveCurrentProjectData(BaseModel):
-    labels: List[str] = Field(default_factory=list)
+    # None 表示请求未提供 labels：保留项目当前词表；显式传列表才替换。
+    labels: Optional[List[str]] = None
     last_image: str = ""
     name: str = ""
     qa_records: Optional[List[LabelData]] = None
@@ -429,6 +633,7 @@ async def get_config():
         "project_dir": project.project_dir if project else "",
         "box_jsonl_path": project.box_jsonl_path if project else "",
         "last_image": project.last_image if project else "",
+        "labels": project.labels if project else [],
     }
 
 @app.post("/api/config")
@@ -447,6 +652,7 @@ async def get_projects():
 
 @app.post("/api/projects")
 async def create_project(project: Project):
+    _read_registry_entries()
     projects = load_projects()
     project_name = project.name.strip()
     if not project_name:
@@ -481,44 +687,66 @@ async def switch_project(project_id: str):
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
+    _sync_box_outputs(project, _read_jsonl_records(project.box_jsonl_path))
     _set_active_project(project)
     return {"status": "success", "config": current_config}
 
 @app.post("/api/projects/current")
 async def save_current_project(data: SaveCurrentProjectData):
-    current = _require_active_project()
-    if data.name and data.name.strip() and data.name.strip() != current.name:
-        raise HTTPException(status_code=400, detail="不支持修改项目名称")
+    previous_state = _snapshot_runtime_state()
+    snapshots = {}
+    try:
+        current = _require_active_project()
+        if data.name and data.name.strip() and data.name.strip() != current.name:
+            raise HTTPException(status_code=400, detail="不支持修改项目名称")
 
-    updated_project = Project(
-        id=current.id,
-        name=current.name,
-        project_dir=current.project_dir,
-        image_dir=current.image_dir,
-        jsonl_path=current.jsonl_path,
-        box_jsonl_path=current.box_jsonl_path,
-        labels=_normalize_labels(data.labels),
-        last_image=str(data.last_image or "").strip(),
-    )
-    saved_project = _save_single_project(updated_project)
+        # 项目元数据与 QA/框 JSONL 是一个事务；输出同步等持久化成功后再做。
+        snapshots = _snapshot_files([PROJECTS_FILE, current.jsonl_path, current.box_jsonl_path])
+        updated_project = Project(
+            id=current.id,
+            name=current.name,
+            project_dir=current.project_dir,
+            image_dir=current.image_dir,
+            jsonl_path=current.jsonl_path,
+            box_jsonl_path=current.box_jsonl_path,
+            labels=_normalize_labels(current.labels) if data.labels is None else _normalize_labels(data.labels),
+            last_image=str(data.last_image or "").strip(),
+        )
+        saved_project = _save_single_project(updated_project)
 
-    if data.qa_records is not None:
-        qa_entries = [
-            _build_qa_entry(item.image, item.user_content, item.assistant_content)
-            for item in data.qa_records
-            if str(item.image or "").strip()
-        ]
-        _write_jsonl_records(saved_project.jsonl_path, qa_entries)
+        box_entries: List[dict] = []
+        if data.qa_records is not None:
+            qa_entries = [
+                _build_qa_entry(item.image, item.user_content, item.assistant_content)
+                for item in data.qa_records
+                if str(item.image or "").strip()
+            ]
+            _write_jsonl_records(saved_project.jsonl_path, qa_entries)
 
+        if data.box_records is not None:
+            box_entries = [
+                _build_box_entry(item.image, item.boxes)
+                for item in data.box_records
+                if str(item.image or "").strip()
+            ]
+            _write_jsonl_records(saved_project.box_jsonl_path, box_entries)
+    except HTTPException:
+        _restore_files(snapshots)
+        _restore_runtime_state(previous_state)
+        raise
+    except Exception as e:
+        _restore_files(snapshots)
+        _restore_runtime_state(previous_state)
+        raise HTTPException(status_code=500, detail=str(e))
+
+    warnings: List[str] = []
     if data.box_records is not None:
-        box_entries = [
-            _build_box_entry(item.image, item.boxes)
-            for item in data.box_records
-            if str(item.image or "").strip()
-        ]
-        _write_jsonl_records(saved_project.box_jsonl_path, box_entries)
+        _sync_box_outputs(saved_project, box_entries, warnings=warnings)
 
-    return saved_project
+    response = saved_project.model_dump()
+    if warnings:
+        response["output_warning"] = "；".join(warnings)
+    return response
 
 @app.delete("/api/projects/{project_id}")
 async def delete_project(project_id: str):
@@ -595,13 +823,40 @@ def get_boxes_path() -> str:
 
 @app.post("/api/save_boxes")
 async def save_boxes(data: BoxLabelData):
+    previous_state = _snapshot_runtime_state()
     entry = _build_box_entry(data.image, data.boxes)
-    project = _require_active_project()
+    snapshots = {}
     try:
+        project = _require_active_project()
+        # 盒子 JSONL 与 projects.json 是一个事务；任一失败都回滚到调用前状态。
+        snapshots = _snapshot_files([PROJECTS_FILE, project.box_jsonl_path])
+        # 以 projects.json 为准刷新当前项目，避免用内存旧词表覆盖磁盘上已有标签。
+        latest_project = _load_active_project_from_disk() or project
+        merged_labels = _merge_labels(
+            latest_project.labels,
+            project.labels,
+            [box.label for box in data.boxes],
+        )
+        updated_project = latest_project.model_copy(update={"labels": merged_labels})
         _upsert_annotation_record(project.box_jsonl_path, data.image, entry)
-        return {"status": "success"}
+        # 复用统一项目保存流程，让 active_project 与 projects.json 同步。
+        project = _save_single_project(updated_project)
+    except HTTPException:
+        _restore_files(snapshots)
+        _restore_runtime_state(previous_state)
+        raise
     except Exception as e:
+        _restore_files(snapshots)
+        _restore_runtime_state(previous_state)
         raise HTTPException(status_code=500, detail=str(e))
+    warnings: List[str] = []
+    _sync_box_outputs(project, [entry], data.image, warnings=warnings)
+    # 与 /api/images 的规则一致：仍有有效框，或仍有任一条 QA 记录，才算已标注。
+    labeled = data.image in _get_labeled_images()
+    response = {"status": "success", "labeled": labeled}
+    if warnings:
+        response["output_warning"] = "；".join(warnings)
+    return response
 
 @app.get("/api/export-zip")
 async def export_zip(mode: str = Query("all", description="导出模式: qa | box | all")):
@@ -621,8 +876,16 @@ async def export_zip(mode: str = Query("all", description="导出模式: qa | bo
     data = _collect_annotation_data()
     qa_records = data.get("qa", [])
     box_records = data.get("box", [])
-    labeled_images = _get_labeled_images()
     image_dir = _resolve_path(project.image_dir or DEFAULT_IMAGE_DIR)
+    output_files = _sync_box_outputs(project, box_records) if mode in ("box", "all") else []
+    image_names = _find_images_recursive(image_dir)
+    qa_images = {
+        Path(record["image"]) for record in qa_records
+        if isinstance(record, dict) and isinstance(record.get("image"), str) and record["image"]
+    }
+    labeled_images = image_names if mode in ("box", "all") else [
+        image for image in image_names if Path(image) in qa_images
+    ]
 
     with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
         # 问答标注
@@ -635,22 +898,21 @@ async def export_zip(mode: str = Query("all", description="导出模式: qa | bo
             jsonl_content = "\n".join(json.dumps(r, ensure_ascii=False) for r in box_records) + "\n"
             zf.writestr(f"{safe_name}/标注结果_boxes.jsonl", jsonl_content)
 
-        # 包含已标注图片（递归查找子目录）
+        for path in output_files:
+            try:
+                zf.write(path, f"{safe_name}/{path.relative_to(_resolve_path(project.project_dir)).as_posix()}")
+            except OSError as exc:
+                logger.warning("写入导出输出失败，已跳过 %s: %s", path, exc)
+
+        # 框选导出包含每份 XML 对应的原图。
         img_added = 0
         for img_name in sorted(labeled_images):
-            # 先直接查找，再递归扫描子目录
-            found = None
-            direct = os.path.join(image_dir, img_name)
-            if os.path.isfile(direct):
-                found = direct
-            else:
-                for root, dirs, files in os.walk(image_dir):
-                    if img_name in files:
-                        found = os.path.join(root, img_name)
-                        break
-            if found:
-                zf.write(found, f"{safe_name}/images/{img_name}")
-                img_added += 1
+            try:
+                zf.write(os.path.join(image_dir, img_name), f"{safe_name}/images/{img_name}")
+            except OSError as exc:
+                logger.warning("写入导出原图失败，已跳过 %s: %s", img_name, exc)
+                continue
+            img_added += 1
 
         # README
         lines = [
@@ -659,15 +921,17 @@ async def export_zip(mode: str = Query("all", description="导出模式: qa | bo
             f"图片目录: {image_dir}",
             f"问答标注记录: {len(qa_records)} 条",
             f"框选标注记录: {len(box_records)} 条",
-            f"已标注图片: {img_added} 张",
+            f"导出原图: {img_added} 张",
             f"",
             f"文件结构:",
             f"  {safe_name}/",
         ]
-        if qa_records:
+        if mode in ("qa", "all") and qa_records:
             lines.append(f"    ├─ {DEFAULT_JSONL_FILENAME}  ({len(qa_records)} 条)")
-        if box_records:
+        if mode in ("box", "all") and box_records:
             lines.append(f"    ├─ 标注结果_boxes.jsonl ({len(box_records)} 条)")
+        if output_files:
+            lines.extend(["    ├─ output/ （逐图 Pascal VOC XML）", "    ├─ images_out/ （带框和标签的预览）"])
         if img_added > 0:
             lines.append(f"    └─ images/              ({img_added} 张图片)")
         zf.writestr(f"{safe_name}/README.txt", "\n".join(lines) + "\n")

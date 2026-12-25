@@ -69,7 +69,7 @@ watch(
   <section class="panel file-panel">
     <header class="panel-head">
       <h2 class="panel-title">
-        Files <span class="panel-title-cn">文件</span>
+        项目文件
         <span class="panel-count">{{ files.length }}</span>
       </h2>
       <div class="file-head-actions">
@@ -277,6 +277,18 @@ watch(
 </template>
 
 <style scoped>
+.file-panel .panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
+  color: var(--ink);
+}
+
+.file-panel .panel-count {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
 /* 头部右侧的两个小图标按钮：并排紧贴，避免 panel-head 的 space-between 把它们拆开。 */
 .file-head-actions {
   display: inline-flex;

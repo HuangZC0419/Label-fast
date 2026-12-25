@@ -116,9 +116,7 @@ const emit = defineEmits<{
   'scroll-state': [ratio: number]
   /** 标注数据发生用户侧变化，父组件据此触发自动保存。 */
   change: []
-  /** 请求打开项目级快捷键设置弹窗（由父级透传到视图层）。 */
-  'edit-shortcuts': []
-  /** 请求打开 AI 辅助标注弹窗（按钮已移到画布头部「尚未标注」旁边）。 */
+  /** 请求打开 AI 辅助标注弹窗。 */
   'ai-annotate': []
 }>()
 
@@ -134,7 +132,6 @@ const {
   spans,
   relations,
   paragraphs,
-  hasAnnotations,
   canUndo,
   pendingSelection,
   pendingRelation,
@@ -184,9 +181,9 @@ const overlayHeight = ref(1)
 const SPAN_LABEL_MODE_STORAGE_KEY = 'labelfast.spanLabelMode'
 
 const spanLabelModes: { value: SpanLabelMode; label: string; title: string }[] = [
-  { value: 'all', label: '全部', title: '每个实体上方都显示标签名' },
-  { value: 'focus', label: '仅选中', title: '只显示当前选中/关联实体的标签名' },
-  { value: 'off', label: '隐藏', title: '不显示标签名，仅保留底色' },
+  { value: 'all', label: '全部显示', title: '每个实体上方都显示标签名' },
+  { value: 'focus', label: '仅显示选中项', title: '只显示当前选中/关联实体的标签名' },
+  { value: 'off', label: '全部隐藏', title: '不显示标签名，仅保留底色' },
 ]
 
 const spanLabelMode = ref<SpanLabelMode>('all')
@@ -224,8 +221,6 @@ let suppressRaf = 0
 
 const isEmpty = computed(() => !props.markdown.trim() && renderedBlocks.value.length === 0)
 const hasBlocks = computed(() => renderedBlocks.value.length > 0)
-/** 标注总数：只统计实体与关系，避免继续暗示“段落级标注”模型。 */
-const annotationCount = computed(() => spans.value.length + relations.value.length)
 const pendingText = computed(() => truncate(pendingSelection.value?.text ?? '', 24))
 const selectedSpan = computed(() =>
   selectedSpanId.value === null ? null : getSpan(selectedSpanId.value),
@@ -283,17 +278,6 @@ const relationMarkers = computed(() =>
 )
 
 /**
- * 「仅选中」模式下没有选中实体、也没有关系关联时，画布上一枚标签名都不会出现。
- * 用一条弱提示解释这次「静默」，避免用户误以为标签名功能失效而退回看颜色。
- */
-const spanLabelFocusHint = computed(
-  () =>
-    spanLabelMode.value === 'focus' &&
-    selectedSpanId.value === null &&
-    linkedSpanIds.value.length === 0,
-)
-
-/**
  * 标签的有效快捷键：`{标签: 组合键}`。
  * 前 9 个标签默认 1–9，项目覆盖项优先；第 10 个之后未自定义则没有徽标。
  */
@@ -309,50 +293,50 @@ function shortcutBadge(label: string): string {
    字典栏：单行横向滚动 + 展开全部
    ============================================================ */
 
-/** 超过该数量时提供「展开全部 / 收起」切换，避免折叠态把标签藏住。 */
-const CHIP_EXPAND_THRESHOLD = 9
+// 按单行所需的实际宽度判断溢出。外框宽度不受右侧展开按钮和换行状态影响。
+function useChipList(items: () => unknown) {
+  const row = ref<HTMLDivElement | null>(null)
+  const expanded = ref(false)
+  const overflow = ref(false)
 
-/**
- * 实体标签 / 关系类型的展开态，默认 false。
- *
- * 默认单行横向滚动：标签多时（截图项目 24 / 35 个）不会把顶栏撑成多行，
- * 从而把 Markdown 正文区压扁；需要总览时用户可主动展开换行。
- * 只影响布局，不改变标签点击、快捷键与选中态。
- */
-const labelsExpanded = ref(false)
-const relationsExpanded = ref(false)
+  function measure(): void {
+    const el = row.value
+    const container = el?.parentElement
+    if (!el || !container?.clientWidth) return
+    const gap = parseFloat(getComputedStyle(el).columnGap) || 0
+    const chips = el.querySelectorAll('.mx-label-chip')
+    let width = Math.max(chips.length - 1, 0) * gap
+    for (const chip of chips) width += chip.getBoundingClientRect().width
+    overflow.value = width > container.getBoundingClientRect().width
+    if (!overflow.value) expanded.value = false
+  }
 
-const labelsOverflow = computed(() => props.labels.length > CHIP_EXPAND_THRESHOLD)
-const relationsOverflow = computed(
-  () => props.relationTypes.length > CHIP_EXPAND_THRESHOLD,
-)
+  watch(
+    [row, items],
+    ([el], _, onCleanup) => {
+      if (!el?.parentElement) return
+      measure()
+      if (typeof ResizeObserver === 'undefined') {
+        window.addEventListener('resize', measure)
+        onCleanup(() => window.removeEventListener('resize', measure))
+        return
+      }
+      const observer = new ResizeObserver(measure)
+      observer.observe(el.parentElement)
+      // 字体加载、快捷键改绑等也会改变按钮宽度，即使外框尺寸没有变化。
+      for (const chip of el.children) observer.observe(chip)
+      onCleanup(() => observer.disconnect())
+    },
+    { flush: 'post' },
+  )
 
-function toggleLabelsExpanded(): void {
-  if (!labelsOverflow.value) return
-  labelsExpanded.value = !labelsExpanded.value
+  return { row, expanded, overflow }
 }
 
-function toggleRelationsExpanded(): void {
-  if (!relationsOverflow.value) return
-  relationsExpanded.value = !relationsExpanded.value
-}
-
-/*
- * 数量回落到阈值以内时收起展开态。
- * 否则「展开全部」按钮会随数量消失，而列表仍停在换行态，用户无法再收回去。
- */
-watch(
-  () => props.labels.length,
-  (count) => {
-    if (count <= CHIP_EXPAND_THRESHOLD) labelsExpanded.value = false
-  },
-)
-watch(
-  () => props.relationTypes.length,
-  (count) => {
-    if (count <= CHIP_EXPAND_THRESHOLD) relationsExpanded.value = false
-  },
-)
+const { row: labelRow, expanded: labelsExpanded, overflow: labelsOverflow } =
+  useChipList(() => labelShortcuts.value)
+const { row: relationRow, expanded: relationsExpanded, overflow: relationsOverflow } =
+  useChipList(() => props.relationTypes.slice())
 
 /* ============================================================
    渲染：Markdown → 清洗 HTML → canonical text 映射
@@ -1179,166 +1163,151 @@ defineExpose({
     <Teleport to="#mw-annotation-bar">
       <section class="annotation-tools" aria-label="实体与关系快捷操作">
         <div class="tools-head">
+          <div class="tools-intro">
+            <h3 class="chip-title">实体标签</h3>
+            <div
+              class="inline-bar"
+              :class="{
+                'is-pending': pendingSelection || pendingRelation || localNotice,
+                'is-warning': showMissingLabelWarning,
+              }"
+              role="status"
+              aria-live="polite"
+            >
+              <template v-if="pendingSelection">
+                <span>已选中「{{ pendingText }}」，点击标签或按对应快捷键</span>
+                <button type="button" class="inline-action" @click="cancelPendingSelection">取消</button>
+              </template>
+              <template v-else-if="pendingRelation">
+                <span v-if="relationTypes.length">{{ pendingRelationText }}，请选择关系类型</span>
+                <span v-else>请先在左侧字典中添加关系类型</span>
+                <button type="button" class="inline-action" @click="cancelPendingRelation">取消</button>
+              </template>
+              <template v-else-if="selectedRelation">
+                <span>关系「{{ selectedRelation.type }}」 · {{ selectedRelationText }}</span>
+                <button
+                  type="button"
+                  class="inline-action inline-action--danger"
+                  title="删除关系（Delete）"
+                  @click="handleDeleteSelected"
+                >删除关系</button>
+              </template>
+              <template v-else-if="selectedSpan">
+                <span>
+                  「{{ selectedSpanText }}」 · {{ selectedSpanLabel }}
+                  <strong v-if="selectedSpanLabelMissing">（字典缺失，可在左侧恢复）</strong>
+                  <template v-else-if="relationTypes.length"> · 再点一个实体建立关系</template>
+                </span>
+                <button
+                  type="button"
+                  class="inline-action inline-action--danger"
+                  title="删除实体（Delete）"
+                  @click="handleDeleteSelected"
+                >删除实体</button>
+              </template>
+              <span v-else-if="!localNotice && labels.length">先选中正文，再点击标签</span>
+              <span v-if="localNotice">{{ localNotice }}</span>
+            </div>
+          </div>
+
           <div class="tools-stats">
-            <span class="stats-eyebrow">Annotation</span>
-            <span class="stats-item">{{ canonicalText.length }} 字</span>
-            <span class="stats-divider" aria-hidden="true">·</span>
-            <span class="stats-item">{{ annotationCount }} 标注</span>
-            <span class="stats-divider" aria-hidden="true">·</span>
-            <span class="stats-item">{{ spans.length }} 实体</span>
-            <span class="stats-divider" aria-hidden="true">·</span>
-            <span class="stats-item">{{ relations.length }} 关系</span>
+            <span>{{ spans.length }} 个实体</span>
+            <span v-if="relationTypes.length || relations.length">{{ relations.length }} 个关系</span>
             <span
-              v-if="!highlightSupported && spans.length > 0"
-              class="compat-badge"
-              title="当前浏览器不支持 CSS Custom Highlight API，已启用兼容高亮层"
-            >
-              兼容高亮
-            </span>
+              v-if="!highlightSupported && spans.length"
+              class="stats-warning"
+              title="浏览器不支持原生文本高亮，已启用兼容高亮层"
+            >兼容高亮</span>
             <span
-              v-if="missingSpanCount > 0"
-              class="stats-missing"
-              title="这些实体引用的标签已不在项目字典中，可在左侧「字典缺失」处恢复"
-            >
-              {{ missingSpanCount }} 处缺失标签
-            </span>
-            <span v-if="spanLabelFocusHint" class="stats-hint">
-              标签名「仅选中」：点选实体后显示
-            </span>
+              v-if="missingSpanCount"
+              class="stats-warning"
+              title="这些标签已不在项目字典中，可在左侧「字典缺失」处恢复"
+            >{{ missingSpanCount }} 处缺失标签</span>
             <slot name="save-status" />
           </div>
+
           <div class="tools-actions">
             <button
               type="button"
-              class="mx-btn btn-quiet mx-btn-sm"
+              class="undo-btn"
               :disabled="!canUndo"
               title="撤销（Ctrl + Z）"
               @click="undo"
             >
-              撤销
-              <span class="kbd-hint">Ctrl Z</span>
-            </button>
-            <!--
-              标签名显示方式：紧邻操作按钮组，用户调整“正文上到底显示哪些名字”时
-              视线不用离开工具条；三段式比下拉更少一次点击。
-            -->
-            <div class="span-label-mode" role="group" aria-label="实体标签名显示方式">
-              <span class="span-label-mode-label" aria-hidden="true">标签名</span>
-              <button
-                v-for="option in spanLabelModes"
-                :key="option.value"
-                type="button"
-                class="span-label-mode-btn"
-                :class="{ 'is-active': spanLabelMode === option.value }"
-                :aria-pressed="spanLabelMode === option.value"
-                :title="option.title"
-                @click="setSpanLabelMode(option.value)"
-              >
-                {{ option.label }}
-              </button>
-            </div>
-            <!--
-              快捷键入口：用户看着 chip 上的徽标想改键时，视线正在工具条上，
-              入口就放在这里（与左侧字典卡片头部的按钮互为同一动作），
-              不必再回头去侧栏找。
-            -->
-            <button
-              type="button"
-              class="shortcut-entry-btn"
-              title="快捷键设置：为标签录制/修改快捷键"
-              @click="emit('edit-shortcuts')"
-            >
-              <svg
-                class="shortcut-entry-icon"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <rect x="1.8" y="4.2" width="12.4" height="7.6" rx="1.6" />
-                <path d="M4.2 6.6h.01M6.4 6.6h.01M8.6 6.6h.01M10.8 6.6h.01M4.2 8.8h.01M11.8 8.8h.01" />
-                <path d="M6 9.4h4" />
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3" />
               </svg>
-              快捷键设置
+              撤销
             </button>
-            <slot name="mode-toggle" />
+            <label class="span-label-mode">
+              标签名
+              <select
+                v-model="spanLabelMode"
+                aria-label="正文标签名显示方式"
+                :title="spanLabelModes.find(option => option.value === spanLabelMode)?.title"
+              >
+                <option v-for="option in spanLabelModes" :key="option.value" :value="option.value">
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
           </div>
         </div>
 
-        <!--
-          关系列只在项目配置了关系类型时出现：没有关系类型时整列隐藏，
-          实体标签占满整宽，单行能多显示几个 chip，也少一层视觉噪音。
-        -->
-        <div class="chip-columns" :class="{ 'is-single': relationTypes.length === 0 }">
-          <div class="chip-column">
-            <div class="chip-head">
-              <h3 class="chip-title">实体标签</h3>
-              <span class="chip-hint">快捷键 1–9 · 可自定义</span>
-              <button
-                v-if="labelsOverflow"
-                type="button"
-                class="chip-expand-btn"
-                :aria-expanded="labelsExpanded"
-                aria-controls="annotator-label-chips"
-                :title="labelsExpanded ? '收起为单行' : '展开显示全部标签'"
-                @click="toggleLabelsExpanded"
-              >
-                {{ labelsExpanded ? '收起' : `展开全部 ${labels.length} 个` }}
-              </button>
-            </div>
-            <div
-              id="annotator-label-chips"
-              class="chip-row"
-              :class="{ 'is-expanded': labelsExpanded }"
+        <div class="chip-list">
+          <div
+            id="annotator-label-chips"
+            ref="labelRow"
+            class="chip-row"
+            :class="{ 'is-expanded': labelsExpanded }"
+          >
+            <button
+              v-for="label in labels"
+              :key="label"
+              type="button"
+              class="mx-label-chip"
+              :class="{ 'is-armed': Boolean(pendingSelection) }"
+              :style="labelChipStyle(label)"
+              :title="
+                shortcutBadge(label)
+                  ? `${pendingSelection ? '应用标签' : '先在正文中选中文本'}：${label}（快捷键 ${shortcutBadge(label)}）`
+                  : `${pendingSelection ? '应用标签' : '先在正文中选中文本'}：${label}`
+              "
+              @mousedown.prevent
+              @click="handleLabelClick(label)"
             >
-              <button
-                v-for="label in labels"
-                :key="label"
-                type="button"
-                class="mx-label-chip"
-                :class="{ 'is-armed': Boolean(pendingSelection) }"
-                :style="labelChipStyle(label)"
-                :title="
-                  shortcutBadge(label)
-                    ? `${pendingSelection ? '应用标签' : '先在正文中选中文本'}：${label}（快捷键 ${shortcutBadge(label)}）`
-                    : `${pendingSelection ? '应用标签' : '先在正文中选中文本'}：${label}`
-                "
-                @click="handleLabelClick(label)"
-              >
-                <span
-                  v-if="shortcutBadge(label)"
-                  class="chip-key"
-                  :class="{ 'is-combo': shortcutBadge(label).length > 1 }"
-                  aria-hidden="true"
-                >{{ shortcutBadge(label) }}</span>
-                <span>{{ label }}</span>
-              </button>
-              <span v-if="labels.length === 0" class="chip-empty">项目未配置实体标签</span>
-            </div>
+              <span
+                v-if="shortcutBadge(label)"
+                class="chip-key"
+                :class="{ 'is-combo': shortcutBadge(label).length > 1 }"
+                aria-hidden="true"
+              >{{ shortcutBadge(label) }}</span>
+              <span>{{ label }}</span>
+            </button>
+            <span v-if="!labels.length" class="chip-empty">请先在左侧字典中添加实体标签</span>
           </div>
+          <button
+            v-if="labelsOverflow"
+            type="button"
+            class="chip-expand-btn"
+            :aria-expanded="labelsExpanded"
+            aria-controls="annotator-label-chips"
+            @mousedown.prevent
+            @click="labelsExpanded = !labelsExpanded"
+          >
+            {{ labelsExpanded ? '收起' : '展开全部' }}
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m3 6 5 5 5-5" />
+            </svg>
+          </button>
+        </div>
 
-          <div v-if="relationTypes.length > 0" class="chip-column chip-column--relation">
-            <div class="chip-head">
-              <h3 class="chip-title">关系类型</h3>
-              <span class="chip-hint">Ctrl + 1–9</span>
-              <button
-                v-if="relationsOverflow"
-                type="button"
-                class="chip-expand-btn"
-                :aria-expanded="relationsExpanded"
-                aria-controls="annotator-relation-chips"
-                :title="relationsExpanded ? '收起为单行' : '展开显示全部关系类型'"
-                @click="toggleRelationsExpanded"
-              >
-                {{ relationsExpanded ? '收起' : `展开全部 ${relationTypes.length} 个` }}
-              </button>
-            </div>
+        <div v-if="relationTypes.length" class="relation-tools">
+          <h3 class="chip-title" title="依次点击两个已标注实体，再选择关系类型">关系类型</h3>
+          <div class="chip-list">
             <div
               id="annotator-relation-chips"
+              ref="relationRow"
               class="chip-row"
               :class="{ 'is-expanded': relationsExpanded }"
             >
@@ -1350,121 +1319,49 @@ defineExpose({
                 :class="{ 'is-armed': Boolean(pendingRelation) }"
                 :style="relationChipStyle(type)"
                 :title="pendingRelation ? `应用关系：${type}` : '先依次点击两个实体'"
+                @mousedown.prevent
                 @click="handleRelationClick(type)"
               >
-                <span v-if="index < 9" class="chip-key chip-key--light">{{ index + 1 }}</span>
+                <span v-if="index < 9" class="chip-key chip-key--light">Ctrl+{{ index + 1 }}</span>
                 <span>{{ type }}</span>
               </button>
             </div>
+            <button
+              v-if="relationsOverflow"
+              type="button"
+              class="chip-expand-btn"
+              :aria-expanded="relationsExpanded"
+              aria-controls="annotator-relation-chips"
+              @mousedown.prevent
+              @click="relationsExpanded = !relationsExpanded"
+            >
+              {{ relationsExpanded ? '收起' : '展开全部' }}
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 6 5 5 5-5" />
+              </svg>
+            </button>
           </div>
-        </div>
-
-        <!--
-          状态条只在“真的有状态”时出现：无待定选区/选中项/提示时整条不渲染，
-          空闲状态下不再白白占掉约 40px 的正文高度。
-        -->
-        <div
-          v-if="
-            pendingSelection ||
-            pendingRelation ||
-            selectedRelation ||
-            selectedSpan ||
-            localNotice
-          "
-          class="inline-bar"
-          :class="{
-            'is-pending': Boolean(pendingSelection || pendingRelation),
-            'is-warning': showMissingLabelWarning,
-          }"
-          role="status"
-          aria-live="polite"
-        >
-          <template v-if="pendingSelection">
-            <span class="mx-status-dot" aria-hidden="true"></span>
-            <span class="inline-text">
-              已选中「{{ pendingText }}」· 点击实体标签或按标签上的快捷键应用
-            </span>
-            <button type="button" class="inline-action" @click="cancelPendingSelection">取消</button>
-          </template>
-
-          <template v-else-if="pendingRelation">
-            <span class="mx-status-dot" aria-hidden="true"></span>
-            <span class="inline-text">
-              已连接 {{ pendingRelationText }} · 点击关系类型或按
-              <kbd>Ctrl</kbd> + <kbd>1–9</kbd> 应用
-            </span>
-            <button type="button" class="inline-action" @click="cancelPendingRelation">取消</button>
-          </template>
-
-          <template v-else-if="selectedRelation">
-            <span class="mx-status-dot status-dot--relation" aria-hidden="true"></span>
-            <span class="inline-text">
-              关系「{{ selectedRelation.type }}」· {{ selectedRelationText }} ·
-              <kbd>Delete</kbd> 删除
-            </span>
-            <button type="button" class="inline-action inline-action--danger" @click="handleDeleteSelected">
-              删除关系
-            </button>
-          </template>
-
-          <template v-else-if="selectedSpan">
-            <span
-              class="mx-status-dot"
-              :class="{ 'status-dot--warning': selectedSpanLabelMissing }"
-              aria-hidden="true"
-            ></span>
-            <span class="inline-text">
-              实体「{{ selectedSpanText }}」· 标签「{{ selectedSpanLabel }}」· 再点一个实体建立关系 ·
-              <kbd>Delete</kbd> 删除<span v-if="selectedSpanLabelMissing" class="inline-missing">（字典缺失，可在左侧恢复）</span>
-            </span>
-            <button type="button" class="inline-action inline-action--danger" @click="handleDeleteSelected">
-              删除实体
-            </button>
-          </template>
-
-          <template v-else-if="localNotice">
-            <span class="mx-status-dot status-dot--muted" aria-hidden="true"></span>
-            <span class="inline-text">{{ localNotice }}</span>
-          </template>
         </div>
       </section>
     </Teleport>
 
-    <!--
-      固定画布头部：与右侧 PDF 面板一样，不随 Markdown 滚动消失。
-      头部单独成框，位于滚动容器之外；正文仍在下面的 .md-paper 内滚动。
-    -->
-    <header class="paper-head paper-head--fixed">
-      <div class="paper-eyebrow">
-        <span>Rendered Markdown</span>
-        <span class="paper-sep" aria-hidden="true">/</span>
-        <span class="paper-meta">{{ canonicalText.length }} 字</span>
+    <header class="paper-head">
+      <div class="paper-title">
+        <h3>正文</h3>
+        <span>{{ canonicalText.length.toLocaleString() }} 字</span>
       </div>
-      <div class="paper-head-actions">
-        <!--
-          AI 辅助标注入口：固定在画布右上角「尚未标注/已加载标注」旁边，
-          不随正文滚动；弹窗与写入仍由 MixedWorkspace 编排。
-        -->
-        <button
-          type="button"
-          class="paper-ai-btn"
-          :disabled="props.labels.length === 0"
-          :title="
-            props.labels.length === 0
-              ? '当前项目还没有实体标签，请先在左侧字典中添加'
-              : 'AI 分析当前文本，给出规范/要求/参数类建议；复核后才写入标注'
-          "
-          @click="emit('ai-annotate')"
-        >
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M6.4 1.8l1.15 3.05L10.6 6l-3.05 1.15L6.4 10.2 5.25 7.15 2.2 6l3.05-1.15z" />
-            <path d="M11.6 9.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />
-          </svg>
-          AI 辅助标注
-        </button>
-        <span v-if="hasAnnotations" class="paper-saved">已加载标注</span>
-        <span v-else class="paper-saved paper-saved--muted">尚未标注</span>
-      </div>
+      <button
+        type="button"
+        class="paper-ai-btn"
+        :disabled="!labels.length"
+        :title="labels.length ? '由 AI 提供标注建议，复核后写入' : '请先在左侧字典中添加实体标签'"
+        @click="emit('ai-annotate')"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m10 3 2.3 6.7L19 12l-6.7 2.3L10 21l-2.3-6.7L1 12l6.7-2.3zM19 2v5m-2.5-2.5h5M20 17v4m-2-2h4" />
+        </svg>
+        AI 辅助标注
+      </button>
     </header>
 
     <div ref="scrollRef" class="annotator-scroll" @scroll.passive="handleScroll">
@@ -1639,7 +1536,6 @@ defineExpose({
   --lf-signal-deep: var(--signal-deep, #c44722);
   --lf-signal-soft: var(--signal-soft, #fbe8e1);
   --lf-signal-ink: var(--signal-ink, #8e2f14);
-  --lf-success: var(--success, #2f7d5b);
   --lf-danger: var(--danger, #b5403a);
   --lf-mono: var(--font-mono, 'Geist Mono', ui-monospace, Consolas, monospace);
   --lf-display: var(--font-display, 'Instrument Serif', Georgia, serif);
@@ -1658,364 +1554,193 @@ defineExpose({
 /* ------------------------------------------------------------
    快捷操作卡片
    ------------------------------------------------------------ */
-/*
- * 卡片现在由 Teleport 放到工作区顶部的整宽顶栏里。
- * 默认单行紧凑：减少上下留白，尽量把纵向空间留给正文；
- * 横向留白与外层栏（16px）保持一致，避免出现“卡片里一层、卡片外一层”的双层大留白。
- */
 .annotation-tools {
-  flex-shrink: 0;
   min-width: 0;
-  /* 顶部/底部各 8px：整条工具区高度控制在约 100px，把纵向空间留给正文。 */
   padding: 8px 14px;
   border: 1px solid var(--lf-line);
   border-radius: 14px;
   background: var(--lf-surface);
   box-shadow: var(--lf-shadow-xs);
+  font-size: 13px;
+  color: var(--lf-ink-2);
+}
+
+.tools-head,
+.tools-intro,
+.tools-actions,
+.tools-stats,
+.inline-bar,
+.paper-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 4px 10px;
 }
 
 .tools-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
+  column-gap: 14px;
 }
 
-.tools-stats {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 7px;
+.tools-intro {
+  flex: 1 1 230px;
+}
+
+.chip-title,
+.paper-title h3 {
+  flex: none;
+  margin: 0;
+  color: var(--lf-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.inline-bar {
+  flex: 1 1 160px;
+  gap: 4px 6px;
+  color: var(--lf-ink-3);
+  overflow-wrap: anywhere;
+}
+
+.inline-bar > span {
   min-width: 0;
+}
+
+.inline-bar.is-pending {
+  color: var(--lf-signal-ink);
+}
+
+.inline-bar.is-warning,
+.stats-warning {
+  color: #805315;
+  background: var(--warning-bg, #faf2e1);
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.tools-stats,
+.paper-title {
+  font-size: 12px;
+  color: var(--lf-ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tools-stats :deep(.save-status) {
+  font-size: 12px;
 }
 
 .tools-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  margin-left: auto;
 }
 
-.stats-eyebrow {
-  margin-right: 3px;
-  font-family: var(--lf-mono);
-  font-size: 9.5px;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--lf-ink-3);
-}
-
-.stats-item {
-  font-family: var(--lf-mono);
-  font-size: 10.5px;
-  color: var(--lf-ink-3);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.stats-divider {
-  color: var(--lf-line-strong);
-}
-
-.compat-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid rgba(169, 118, 30, 0.25);
-  border-radius: 999px;
-  background: var(--warning-bg, #faf2e1);
-  color: var(--warning, #a9761e);
-  font-size: 9.5px;
-  white-space: nowrap;
-}
-
-/* 字典缺失警示徽标：用警示色 + 实心边框，避免与“灰色即无关”混淆。 */
-.stats-missing {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border: 1px solid rgba(169, 118, 30, 0.45);
-  border-radius: 999px;
-  background: var(--warning-bg, #faf2e1);
-  color: var(--warning, #a9761e);
-  font-family: var(--lf-mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-/* 「仅选中」空态的解释性提示：只做弱提醒，不抢缺失标签警示的注意力。 */
-.stats-hint {
-  padding: 1px 6px;
-  border: 1px dashed var(--lf-line-strong);
-  border-radius: 999px;
-  color: var(--lf-ink-3);
-  font-family: var(--lf-mono);
-  font-size: 9.5px;
-  white-space: nowrap;
-}
-
-.mx-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 29px;
-  padding: 0 10px;
-  border: 1px solid var(--lf-line);
-  border-radius: 8px;
-  background: var(--lf-surface);
-  color: var(--lf-ink-2);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition:
-    background-color 180ms var(--lf-ease),
-    border-color 180ms var(--lf-ease),
-    color 180ms var(--lf-ease),
-    transform 180ms var(--lf-ease);
-}
-
-.mx-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  border-color: var(--lf-line-strong);
-  background: var(--lf-raised);
-}
-
-.mx-btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
-.btn-quiet {
-  border-color: transparent;
-  background: transparent;
-  color: var(--lf-ink-3);
-}
-
-.btn-quiet:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--lf-paper-deep);
-  color: var(--lf-ink);
-}
-
-.mx-btn-sm {
-  height: 27px;
-  padding: 0 9px;
-  font-size: 11px;
-}
-
-/*
- * 标签名显示方式：与 27px 高的按钮组同排，内部也是 27px 高，
- * 视觉上是一枚「带前缀文字的分段开关」，而不是三个独立按钮。
- */
+.undo-btn,
+.inline-action,
+.chip-expand-btn,
 .span-label-mode {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-  min-height: 27px;
-}
-
-.span-label-mode-label {
-  margin-right: 1px;
-  font-family: var(--lf-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  color: var(--lf-ink-3);
+  gap: 5px;
+  min-height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   white-space: nowrap;
 }
 
-.span-label-mode-label::after {
-  content: '：';
-  color: var(--lf-ink-4);
+.undo-btn,
+.inline-action,
+.chip-expand-btn {
+  cursor: pointer;
+  padding: 0 6px;
 }
 
-.span-label-mode-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 27px;
-  padding: 0 8px;
+.undo-btn:disabled {
+  color: var(--lf-ink-4);
+  cursor: not-allowed;
+}
+
+.undo-btn:hover:not(:disabled),
+.inline-action:hover,
+.chip-expand-btn:hover {
+  background: var(--lf-sunken);
+  color: var(--lf-ink);
+}
+
+.inline-action {
+  min-height: 26px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.inline-action--danger {
+  color: var(--lf-danger);
+}
+
+.span-label-mode select {
+  height: 30px;
+  padding: 0 6px;
   border: 1px solid var(--lf-line);
   border-radius: 7px;
-  background: var(--lf-surface);
-  color: var(--lf-ink-3);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
+  background: var(--lf-raised);
+  color: var(--lf-ink-2);
+  font: inherit;
   cursor: pointer;
-  transition:
-    background-color 180ms var(--lf-ease),
-    border-color 180ms var(--lf-ease),
-    color 180ms var(--lf-ease);
 }
 
-.span-label-mode-btn:hover {
+.span-label-mode select:hover {
   border-color: var(--lf-line-strong);
-  color: var(--lf-ink);
 }
 
-.span-label-mode-btn.is-active {
-  border-color: rgba(228, 87, 46, 0.35);
-  background: var(--lf-signal-soft);
-  color: var(--lf-signal-ink);
-  font-weight: 600;
+.annotation-tools :is(button, select):focus-visible,
+.paper-ai-btn:focus-visible {
+  outline: 2px solid var(--lf-signal-deep);
+  outline-offset: 1px;
 }
 
-.span-label-mode-btn:focus-visible {
-  outline: none;
-  border-color: var(--lf-signal);
-  box-shadow: 0 0 0 3px rgba(228, 87, 46, 0.22);
-}
-
-/*
- * 工具条「快捷键设置」入口：与左侧字典卡片头部同一套 accent 胶囊语言，
- * 但工具条本身高 27px 的按钮组，这里对齐到 27px 保证同排不参差。
- */
-.shortcut-entry-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 27px;
-  padding: 0 9px;
-  border: 1px solid rgba(228, 87, 46, 0.35);
-  border-radius: 8px;
-  background: var(--lf-signal-soft);
-  color: var(--lf-signal-ink);
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 180ms var(--lf-ease),
-    border-color 180ms var(--lf-ease),
-    color 180ms var(--lf-ease),
-    box-shadow 180ms var(--lf-ease);
-}
-
-.shortcut-entry-icon {
-  width: 12px;
-  height: 12px;
-  flex: 0 0 auto;
-}
-
-.shortcut-entry-btn:hover {
-  border-color: var(--lf-signal);
-  background: #F7DACF;
-  color: var(--lf-signal-deep);
-  box-shadow: 0 6px 14px -12px rgba(228, 87, 46, 0.6);
-}
-
-.shortcut-entry-btn:focus-visible {
-  outline: none;
-  border-color: var(--lf-signal);
-  box-shadow: 0 0 0 3px rgba(228, 87, 46, 0.22);
-}
-
-.kbd-hint {
-  font-family: var(--lf-mono);
-  font-size: 9px;
-  color: var(--lf-ink-4);
-}
-
-.chip-columns {
-  display: grid;
-  /* 实体标签占主要宽度（整宽顶栏下可容纳更多 chip），关系列保持可读的最小宽度。 */
-  grid-template-columns: minmax(0, 1fr) minmax(200px, 260px);
-  gap: 16px;
-}
-
-/* 项目没有关系类型：整列隐藏，实体标签独占整宽。 */
-.chip-columns.is-single {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0;
-}
-
-.chip-columns.is-single .chip-column {
-  padding-right: 0;
-}
-
-.chip-column {
-  min-width: 0;
-  padding-right: 16px;
-}
-
-.chip-column--relation {
-  padding-right: 0;
-  padding-left: 16px;
-  border-left: 1px solid var(--lf-line);
-}
-
-.chip-head {
+.relation-tools,
+.chip-list {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
+  min-width: 0;
   gap: 8px;
-  margin-bottom: 4px;
 }
 
-.chip-title {
-  margin: 0;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--lf-ink);
+.relation-tools {
+  margin-top: 4px;
 }
 
-.chip-hint {
-  font-family: var(--lf-mono);
-  font-size: 9.5px;
-  letter-spacing: 0.03em;
-  color: var(--lf-ink-3);
+.relation-tools .chip-title {
+  line-height: 34px;
 }
 
-/* 展开全部 / 收起：只在超出阈值时出现，贴右侧，不挤占标题与快捷键提示。 */
+.chip-list,
+.chip-row {
+  flex: 1;
+}
+
 .chip-expand-btn {
-  flex-shrink: 0;
-  align-self: center;
-  margin-left: auto;
-  padding: 0 2px;
-  border: 0;
-  background: transparent;
+  flex: none;
+  margin-top: 2px;
   color: var(--lf-signal-deep);
-  font-family: inherit;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  font-weight: 500;
 }
 
-.chip-expand-btn:hover {
-  color: var(--lf-ink);
+.chip-expand-btn[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 
-/*
- * 默认单行横向滚动：标签多时不会把顶栏撑成多行。
- * padding-bottom 留 2px，避免 chip 的 hover 阴影被滚动容器裁掉。
- */
 .chip-row {
   display: flex;
-  flex-wrap: nowrap;
   gap: 6px;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 2px;
+  padding: 2px 0;
   scrollbar-width: thin;
 }
 
@@ -2036,56 +1761,44 @@ defineExpose({
   background: rgba(23, 24, 27, 0.3);
 }
 
-/* 展开态才换行，完整展示所有标签。 */
+/* 标签字典很大时限制展开高度，给正文和另一行关系类型留出空间。 */
 .chip-row.is-expanded {
   flex-wrap: wrap;
-  overflow: visible;
-  padding-bottom: 0;
-}
-
-/* chip 自身不参与拉伸/收缩，保证横向滚动时宽度稳定。 */
-.chip-row > .mx-label-chip,
-.chip-row > .chip-empty {
-  flex: 0 0 auto;
+  max-height: min(20vh, 180px);
+  overflow-y: auto;
 }
 
 .mx-label-chip {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 5px;
-  min-height: 27px;
-  padding: 4px 9px;
-  border: 1px solid rgba(23, 24, 27, 0.18);
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid rgba(23, 24, 27, 0.16);
   border-radius: 7px;
   color: var(--lf-ink);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.3;
+  white-space: nowrap;
   cursor: pointer;
   user-select: none;
-  opacity: 0.78;
-  transition:
-    opacity 200ms var(--lf-ease),
-    transform 200ms var(--lf-ease),
-    box-shadow 200ms var(--lf-ease),
-    border-color 200ms var(--lf-ease);
+  transition: border-color 160ms var(--lf-ease), box-shadow 160ms var(--lf-ease);
 }
 
 .mx-label-chip:hover {
-  transform: translateY(-1px);
-  border-color: rgba(23, 24, 27, 0.38);
+  border-color: rgba(23, 24, 27, 0.48);
   box-shadow: var(--lf-shadow-xs);
-  opacity: 1;
 }
 
-.mx-label-chip:active {
-  transform: scale(0.985);
+.chip-row .mx-label-chip:focus-visible {
+  outline-offset: -3px;
 }
 
 /* 已有待标注选区时，标签 chip 需要足够醒目，避免用户误以为选中无效。 */
 .mx-label-chip.is-armed {
-  opacity: 1;
   border-color: rgba(228, 87, 46, 0.55);
   box-shadow:
     0 0 0 2px rgba(228, 87, 46, 0.16),
@@ -2109,14 +1822,14 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 14px;
+  min-width: 17px;
   padding: 1px 4px;
   border: 1px solid rgba(23, 24, 27, 0.1);
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.92);
   color: var(--lf-ink-2);
   font-family: var(--lf-mono);
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -2145,103 +1858,7 @@ defineExpose({
 }
 
 .chip-empty {
-  align-self: center;
-  font-size: 10.5px;
   color: var(--lf-ink-3);
-}
-
-/* 内联提示条：不使用弹窗；仅在有待定选区/选中项/提示时渲染。 */
-.inline-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  margin-top: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--lf-line);
-  border-radius: 9px;
-  background: var(--lf-sunken);
-  color: var(--lf-ink-3);
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.inline-bar.is-pending {
-  border-color: rgba(228, 87, 46, 0.32);
-  background: var(--lf-signal-soft);
-  color: var(--lf-signal-ink);
-}
-
-/* 选中实体的标签已不在字典：整条提示改用警示色，不只靠灰色高亮传达。 */
-.inline-bar.is-warning {
-  border-color: rgba(169, 118, 30, 0.45);
-  background: var(--warning-bg, #faf2e1);
-  color: #7d5710;
-}
-
-.inline-missing {
-  margin-left: 2px;
-  font-weight: 600;
-  color: var(--warning, #a9761e);
-}
-
-.inline-text {
-  min-width: 0;
-  flex: 1;
-}
-
-.inline-bar kbd {
-  display: inline-block;
-  padding: 0 4px;
-  border: 1px solid var(--lf-line-strong);
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.48);
-  color: var(--lf-ink-2);
-  font-family: var(--lf-mono);
-  font-size: 9px;
-  line-height: 1.5;
-}
-
-.mx-status-dot {
-  width: 6px;
-  height: 6px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--lf-signal);
-}
-
-.status-dot--relation {
-  background: var(--lf-signal-deep);
-}
-
-.status-dot--muted {
-  background: var(--lf-ink-4);
-}
-
-.status-dot--warning {
-  background: var(--warning, #a9761e);
-}
-
-.inline-action {
-  flex-shrink: 0;
-  padding: 2px 4px;
-  border: none;
-  background: transparent;
-  color: var(--lf-signal-ink);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 500;
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.inline-action:hover {
-  color: var(--lf-ink);
-}
-
-.inline-action--danger {
-  color: var(--lf-danger);
 }
 
 /* ------------------------------------------------------------
@@ -2276,66 +1893,33 @@ defineExpose({
   gap: 12px;
   width: 100%;
   max-width: 1280px;
-  margin: 0 auto 10px;
+  margin: 0 auto;
   box-sizing: border-box;
   padding: 8px 14px;
   border: 1px solid var(--lf-line);
   border-radius: 12px;
   background: var(--lf-raised);
-  box-shadow: 0 10px 24px -22px rgba(35, 29, 19, 0.45);
-}
-
-.paper-eyebrow {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  font-family: var(--lf-mono);
-  font-size: 9.5px;
-  font-weight: 500;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--lf-ink-3);
-}
-
-.paper-sep {
-  color: var(--lf-line-strong);
-}
-
-.paper-meta {
-  letter-spacing: 0.05em;
-  font-variant-numeric: tabular-nums;
-}
-
-/* 画布头部右侧：AI 入口 + 标注状态，窄容器时整体换行不挤压标题。 */
-.paper-head-actions {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
+  box-shadow: var(--lf-shadow-xs);
   flex-wrap: wrap;
-  gap: 7px;
-  min-width: 0;
 }
 
 .paper-ai-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  height: 22px;
-  padding: 0 7px;
-  border: 1px solid rgba(228, 87, 46, 0.3);
-  border-radius: 6px;
-  background: var(--lf-signal-soft, #fbe8e1);
-  color: var(--lf-signal-ink, #8e2f14);
+  gap: 6px;
+  margin-left: auto;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid rgba(228, 87, 46, 0.32);
+  border-radius: 8px;
+  background: var(--lf-signal-soft);
+  color: var(--lf-signal-ink);
   font-family: inherit;
-  font-size: 9.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    border-color 160ms var(--ease-out),
-    background-color 160ms var(--ease-out);
 }
 
 .paper-ai-btn:hover:not(:disabled) {
@@ -2348,29 +1932,6 @@ defineExpose({
   background: var(--lf-sunken);
   color: var(--lf-ink-4);
   cursor: not-allowed;
-}
-
-.paper-ai-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(228, 87, 46, 0.25);
-}
-
-.paper-saved {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--success-bg, #eaf4ee);
-  color: var(--lf-success);
-  font-size: 9.5px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  white-space: nowrap;
-}
-
-.paper-saved--muted {
-  background: var(--lf-sunken);
-  color: var(--lf-ink-4);
 }
 
 .md-stage {
@@ -2635,33 +2196,20 @@ defineExpose({
 }
 
 @media (max-width: 900px) {
-  .chip-columns {
-    grid-template-columns: 1fr;
-    gap: 12px;
+  .annotation-tools {
+    padding: 6px 10px;
   }
 
-  .chip-column {
-    padding-right: 0;
+  .tools-intro {
+    flex-basis: 100%;
   }
 
-  .chip-column--relation {
-    padding-top: 12px;
-    padding-left: 0;
-    border-top: 1px solid var(--lf-line);
-    border-left: none;
+  .tools-actions {
+    gap: 4px;
   }
 
   .md-paper {
     border-radius: 18px;
-  }
-
-  .inline-bar {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
-
-  .inline-text {
-    flex-basis: calc(100% - 16px);
   }
 }
 
@@ -2671,9 +2219,7 @@ defineExpose({
     animation: none;
   }
 
-  .mx-btn,
   .mx-label-chip,
-  .inline-action,
   .relation-path,
   .fallback-highlight {
     transition: none;

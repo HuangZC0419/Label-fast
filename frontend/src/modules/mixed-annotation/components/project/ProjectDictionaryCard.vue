@@ -55,15 +55,13 @@ const labels = ref<string[]>([...props.project.labels])
 const relations = ref<string[]>([...props.project.relation_types])
 
 /**
- * 卡片整体折叠态，默认展开。
+ * 已有标签时默认收起字典，避免重复显示工作区里的标签。
  *
  * 标签多的项目（24 / 35 个）会让卡片占满侧栏、把文件列表挤没；
  * 折叠只隐藏 .panel-body（v-show，保留 DOM 与草稿），头部与「快捷键设置」按钮仍在，
  * 因此展开/折叠不会重置编辑草稿，也不会打断正在进行的输入。
  */
 const collapsed = ref(false)
-/** 卡片根节点：折叠时主动移走焦点，避免焦点停留在 display:none 的输入框里。 */
-const panelRef = ref<HTMLElement | null>(null)
 
 /** 被引用但字典缺失的标签列表（只读，顺序由服务端决定）。 */
 const missingList = computed(() => props.missingLabels ?? [])
@@ -164,8 +162,7 @@ function resetFromProject(): void {
   lastRemoval.value = null
   expanded.labels = false
   expanded.relation_types = false
-  // 项目切换恢复默认展开，避免上一个项目的折叠态让新项目看起来“没有字典”。
-  collapsed.value = false
+  collapsed.value = labels.value.length > 0
   clearDuplicate()
 }
 
@@ -236,16 +233,6 @@ const collapsedSummary = computed(() => {
   if (missingList.value.length > 0) parts.push(`${missingList.value.length} 个缺失`)
   return parts.join(' · ')
 })
-
-function toggleCollapsed(): void {
-  collapsed.value = !collapsed.value
-  if (!collapsed.value) return
-  // 折叠后输入区不可见：把焦点移到卡片外，避免键盘／读屏停留在隐藏元素上。
-  const active = document.activeElement
-  if (active instanceof HTMLElement && panelRef.value?.contains(active)) {
-    active.blur()
-  }
-}
 
 /** 缺失标签的 title：带引用条数，便于判断恢复的紧迫程度。 */
 function missingTitle(label: string): string {
@@ -443,7 +430,6 @@ onBeforeUnmount(() => {
 
 <template>
   <section
-    ref="panelRef"
     class="panel dict-panel"
     :class="{ 'is-expanded': !collapsed && (expanded.labels || expanded.relation_types) }"
     aria-label="标签与关系"
@@ -451,44 +437,41 @@ onBeforeUnmount(() => {
   >
     <header class="panel-head">
       <!-- 折叠按钮放在标题左侧：头部是最稳定的入口，折叠后「快捷键设置」按钮仍保留。 -->
-      <button
-        type="button"
-        class="dict-collapse-btn"
-        :aria-expanded="!collapsed"
-        aria-controls="dict-panel-body"
-        :aria-label="collapsed ? '展开标签与关系' : '收起标签与关系'"
-        :title="collapsed ? '展开标签与关系' : '收起标签与关系'"
-        @click="toggleCollapsed"
-      >
-        <svg
-          class="dict-collapse-icon"
-          :class="{ 'is-collapsed': collapsed }"
-          viewBox="0 0 16 16"
-          width="12"
-          height="12"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path
-            d="M4 6.5 8 10.5 12 6.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
-
       <h2 class="panel-title">
-        标签与关系
-        <span class="panel-title-cn">Dictionary</span>
+        <button
+          type="button"
+          class="dict-collapse-btn"
+          :aria-expanded="!collapsed"
+          aria-controls="dict-panel-body"
+          :aria-label="collapsed ? '展开标签与关系' : '收起标签与关系'"
+          :title="collapsed ? '展开标签与关系' : '收起标签与关系'"
+          @click="collapsed = !collapsed"
+        >
+          <svg
+            class="dict-collapse-icon"
+            :class="{ 'is-collapsed': collapsed }"
+            viewBox="0 0 16 16"
+            width="12"
+            height="12"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path
+              d="M4 6.5 8 10.5 12 6.5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </svg>
+          标签与关系
+        </button>
       </h2>
 
       <!--
         快捷键是项目级设置：入口放在卡片头部，与字典编辑分开，避免误触改坏字典。
-        accent 胶囊 + 键盘图标让它在头部一眼可辨；有自定义覆盖项时附带计数，
-        让用户在打开弹窗之前就知道「已经配过几个」。
+        有自定义覆盖项时附带计数。
       -->
       <button
         type="button"
@@ -802,17 +785,19 @@ onBeforeUnmount(() => {
 <style scoped>
 /* ---------- 折叠按钮 ---------- */
 /* chevron 放在标题左侧：折叠后头部仍是可点击、可读的稳定入口。 */
-.dict-collapse-btn {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 18px;
-  height: 18px;
-  padding: 0;
+.dict-panel .dict-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 5px 0 0;
   border: 1px solid transparent;
   border-radius: 5px;
   background: transparent;
-  color: var(--ink-3);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
   cursor: pointer;
   transition:
     background-color 160ms var(--ease-out),
@@ -857,17 +842,13 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
 }
 
-.dict-panel .panel-title-cn {
-  flex-shrink: 0;
-}
-
 /* ---------- 折叠摘要 ---------- */
 .dict-summary {
   margin: 0;
-  padding: 0 16px 12px;
-  font-size: 10.5px;
+  padding: 0 16px 14px 35px;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--ink-4);
+  color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
 
@@ -882,28 +863,21 @@ onBeforeUnmount(() => {
   margin-left: auto;
 }
 
-/*
- * 「快捷键」入口：accent 胶囊按钮。
- *
- * 原来的灰色描边按钮混在头部三个元素（折叠 / 标题 / 状态）之间几乎不可见，
- * 用户根本找不到「给标签改快捷键」的入口。改为浅橙底 + 橙字 + 键盘图标，
- * 高度仍压到 24px、字号 10px，保证 330px 侧栏头部不换行。
- */
-.dict-shortcut-btn {
+.dict-panel .dict-shortcut-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+  gap: 5px;
   flex-shrink: 0;
-  height: 24px;
+  height: 28px;
   padding: 0 7px;
-  border: 1px solid rgba(228, 87, 46, .35);
-  border-radius: 999px;
-  background: var(--signal-soft);
-  color: var(--signal-deep);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink-2);
   font-family: inherit;
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;

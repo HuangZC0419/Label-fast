@@ -10,7 +10,8 @@
 import { computed, ref } from 'vue'
 import { toast } from './useToast'
 
-const API_BASE = '/minimind/api'
+const API_BASE = ''
+const IMAGE_API_PATH = `${API_BASE}/minimind/api`
 
 /** 新建问答草稿时使用的默认用户指令。 */
 export const DEFAULT_USER_PROMPT = '详细描述这张图片。'
@@ -37,6 +38,12 @@ export interface ImageProject {
   box_jsonl_path: string
   labels: string[]
   last_image: string
+  /**
+   * 仅 `/projects/current` 保存响应可能携带的可选提示：
+   * JSONL 已保存成功，但预览图 / XML 等派生输出不完整时的说明。
+   * 仅用于当次即时提示，不写回项目快照，也不随项目保存 payload 上传。
+   */
+  output_warning?: string
 }
 
 export interface BoxItem {
@@ -133,7 +140,7 @@ export function getImageUrl(name: string): string {
     .split('/')
     .map((segment) => encodeURIComponent(segment))
     .join('/')
-  return `${API_BASE}/image_file/${encoded}`
+  return `${IMAGE_API_PATH}/image_file/${encoded}`
 }
 
 /** 标签颜色：优先按标签在项目标签列表中的下标分配，未知标签使用稳定哈希。 */
@@ -153,6 +160,12 @@ export function getLabelColor(label: string, labels: readonly string[] = []): st
   return `#${'00000'.substring(0, 6 - value.length)}${value}`
 }
 
+/**
+ * 解析框记录，校验规则与后端 `_valid_boxes` 对齐：
+ * - x1..y2 必须是原始的有限 number（不接受字符串 / null / bool 等隐式转换）；
+ * - label 必须是 string（空字符串允许保留），缺失或非字符串的项整条跳过。
+ * 避免画布显示前端能画、但后端不计入已标注且不会写入预览/XML 的无效框。
+ */
 function parseBoxes(raw: unknown): BoxItem[] {
   if (!Array.isArray(raw)) return []
 
@@ -160,19 +173,22 @@ function parseBoxes(raw: unknown): BoxItem[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue
     const source = item as Record<string, unknown>
-    const x1 = Number(source.x1)
-    const y1 = Number(source.y1)
-    const x2 = Number(source.x2)
-    const y2 = Number(source.y2)
-    if (![x1, y1, x2, y2].every(Number.isFinite)) continue
+    const { x1, y1, x2, y2, label } = source
+    if (
+      typeof x1 !== 'number' ||
+      !Number.isFinite(x1) ||
+      typeof y1 !== 'number' ||
+      !Number.isFinite(y1) ||
+      typeof x2 !== 'number' ||
+      !Number.isFinite(x2) ||
+      typeof y2 !== 'number' ||
+      !Number.isFinite(y2) ||
+      typeof label !== 'string'
+    ) {
+      continue
+    }
 
-    result.push({
-      x1,
-      y1,
-      x2,
-      y2,
-      label: typeof source.label === 'string' ? source.label : '',
-    })
+    result.push({ x1, y1, x2, y2, label })
   }
   return result
 }
@@ -246,7 +262,7 @@ function cancelAdvance(): void {
  */
 async function backendProjectMatchesCurrent(): Promise<boolean | null> {
   try {
-    const response = await fetch(`${API_BASE}/config`)
+    const response = await fetch(`${IMAGE_API_PATH}/config`)
     if (!response.ok) return null
     const config = (await response.json()) as { project_id?: string }
     if (!currentProjectId.value || !config.project_id) return true
@@ -375,7 +391,7 @@ function buildProjectSnapshotPayload(): ProjectSnapshotPayload {
 
 async function fetchProjects(): Promise<void> {
   try {
-    const response = await fetch(`${API_BASE}/projects`)
+    const response = await fetch(`${IMAGE_API_PATH}/projects`)
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     projects.value = (await response.json()) as ImageProject[]
   } catch (error) {
@@ -393,7 +409,7 @@ async function fetchImages(preferredImage = ''): Promise<void> {
   annotationsLoaded = false
 
   try {
-    const response = await fetch(`${API_BASE}/images`)
+    const response = await fetch(`${IMAGE_API_PATH}/images`)
     if (generation !== fetchGeneration) return
     if (!response.ok) {
       throw new Error(await readErrorDetail(response, `HTTP ${response.status}`))
@@ -415,7 +431,7 @@ async function fetchImages(preferredImage = ''): Promise<void> {
     imagesError.value = data.error || ''
 
     try {
-      const annotationsResponse = await fetch(`${API_BASE}/annotations`)
+      const annotationsResponse = await fetch(`${IMAGE_API_PATH}/annotations`)
       if (generation !== fetchGeneration) return
       if (annotationsResponse.ok) {
         const annotations = (await annotationsResponse.json()) as AnnotationsResponse
@@ -442,6 +458,17 @@ async function fetchImages(preferredImage = ''): Promise<void> {
             nextBoxes[imageName] = parseBoxes(record.boxes)
           }
           boxes.value = nextBoxes
+          // 旧项目可能只在框记录中保存了类别，项目标签顺序决定颜色与快捷键。
+          const recoveredLabels = new Set(labels.value)
+          for (const list of Object.values(nextBoxes)) {
+            for (const box of list) {
+              if (box.label.trim()) recoveredLabels.add(box.label)
+            }
+          }
+          // 恢复出的标签同时回写项目快照，避免 labels 与 currentProject.labels 不一致
+          const mergedLabels = [...recoveredLabels]
+          labels.value = mergedLabels
+          currentProject.value = { ...currentProject.value, labels: [...mergedLabels] }
         }
 
         if (hasQa) {
@@ -511,7 +538,7 @@ async function persistCurrentProject(options: PersistProjectOptions = {}): Promi
   try {
     const recordsLoaded = annotationsLoaded
     const payload = buildProjectSnapshotPayload()
-    const response = await fetch(`${API_BASE}/projects/current`, {
+    const response = await fetch(`${IMAGE_API_PATH}/projects/current`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -528,20 +555,32 @@ async function persistCurrentProject(options: PersistProjectOptions = {}): Promi
     }
 
     const updated = (await response.json()) as ImageProject
+    // output_warning 只用于本次提示：先取出，再从项目快照中剥离，避免随 payload 回传
+    const outputWarning = typeof updated.output_warning === 'string' ? updated.output_warning.trim() : ''
+    const project: ImageProject = { ...updated }
+    delete project.output_warning
     await fetchProjects()
 
-    currentProjectId.value = updated.id
-    currentProject.value = { ...updated }
-    labels.value = Array.isArray(updated.labels) ? [...updated.labels] : []
+    currentProjectId.value = project.id
+    currentProject.value = project
+    labels.value = Array.isArray(project.labels) ? [...project.labels] : []
 
     if (!silent) {
-      if (recordsLoaded) {
+      if (outputWarning) {
+        // 标注 JSONL 已保存成功，仅预览/XML 等派生输出不完整：用 info 如实提示，避免误称保存失败
+        toast(`当前项目已保存，但预览/XML 输出不完整：${outputWarning}`, 'info')
+      } else if (recordsLoaded) {
         toast('当前项目已保存', 'success')
       } else {
         toast('项目配置已保存。标注数据尚未成功加载，为避免覆盖已有记录，本次未写入标注；请刷新图片列表后重试。', 'info')
       }
-    } else if (!recordsLoaded) {
-      console.warn('标注数据未加载，静默保存时已跳过标注记录，避免覆盖磁盘数据')
+    } else {
+      if (outputWarning) {
+        console.warn(`当前项目已保存，但预览/XML 输出不完整：${outputWarning}`)
+      }
+      if (!recordsLoaded) {
+        console.warn('标注数据未加载，静默保存时已跳过标注记录，避免覆盖磁盘数据')
+      }
     }
     return true
   } catch (error) {
@@ -572,7 +611,7 @@ async function createProject(name: string): Promise<boolean> {
   }
 
   try {
-    const response = await fetch(`${API_BASE}/projects`, {
+    const response = await fetch(`${IMAGE_API_PATH}/projects`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -636,7 +675,7 @@ async function switchProject(id: string): Promise<boolean> {
   }
 
   try {
-    const response = await fetch(`${API_BASE}/projects/switch/${encodeURIComponent(id)}`, {
+    const response = await fetch(`${IMAGE_API_PATH}/projects/switch/${encodeURIComponent(id)}`, {
       method: 'POST',
     })
     if (!response.ok) {
@@ -689,7 +728,7 @@ async function deleteProject(): Promise<void> {
   const projectId = currentProjectId.value
 
   try {
-    const response = await fetch(`${API_BASE}/projects/${encodeURIComponent(projectId)}`, {
+    const response = await fetch(`${IMAGE_API_PATH}/projects/${encodeURIComponent(projectId)}`, {
       method: 'DELETE',
     })
     if (!response.ok) {
@@ -789,7 +828,7 @@ async function saveQa(advance = true): Promise<boolean> {
   }
 
   try {
-    const response = await fetch(`${API_BASE}/save`, {
+    const response = await fetch(`${IMAGE_API_PATH}/save`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -830,13 +869,13 @@ async function saveQa(advance = true): Promise<boolean> {
   }
 }
 
-/** 保存当前图片框选。保存成功后标记已标注并自动切到下一张。 */
+/** 保存当前图片框选。保存成功后标记已标注；仅在没有输出警告时自动切到下一张。 */
 async function saveBoxes(): Promise<boolean> {
   const imageName = currentImageName.value
   if (!imageName) return false
 
-  const list = boxes.value[imageName] ?? []
-  if (list.length === 0) {
+  const list = boxes.value[imageName]
+  if (!list) {
     boxSaveStatus.value = { type: 'error', msg: '当前图片没有框可以保存' }
     return false
   }
@@ -851,7 +890,7 @@ async function saveBoxes(): Promise<boolean> {
   }
 
   try {
-    const response = await fetch(`${API_BASE}/save_boxes`, {
+    const response = await fetch(`${IMAGE_API_PATH}/save_boxes`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -864,16 +903,54 @@ async function saveBoxes(): Promise<boolean> {
       throw new Error(await readErrorDetail(response, '保存失败'))
     }
 
-    labeledSet.value.add(imageName)
-    boxSaveStatus.value = { type: 'success', msg: '框标注已保存，自动切换下一张' }
+    // 后端 labeled 是权威值（存在非空框或任一条 QA 均视为已标注）；
+    // 旧后端未返回该字段或返回空响应体时，仅在本次提交了框的情况下补充标记，
+    // 清空框时保持原状态，避免仍有 QA 的图片被误标为未标注。
+    let labeled: boolean | undefined
+    let outputWarning = ''
+    try {
+      const result = (await response.json()) as {
+        labeled?: unknown
+        output_warning?: unknown
+      } | null
+      if (result && typeof result.labeled === 'boolean') {
+        labeled = result.labeled
+      }
+      if (result && typeof result.output_warning === 'string') {
+        outputWarning = result.output_warning.trim()
+      }
+    } catch {
+      // 旧后端可能返回空响应体，按未提供 labeled / output_warning 处理
+    }
+    if (labeled === true) {
+      labeledSet.value.add(imageName)
+    } else if (labeled === false) {
+      labeledSet.value.delete(imageName)
+    } else if (list.length > 0) {
+      labeledSet.value.add(imageName)
+    }
+    if (outputWarning) {
+      // 框标注 JSONL 已保存成功，只是预览/XML 等派生输出不完整：仍为 success 类型并说明原因
+      boxSaveStatus.value = {
+        type: 'success',
+        msg: list.length
+          ? `框标注已保存，但输出不完整：${outputWarning}`
+          : `已保存，本图框已清空，但输出不完整：${outputWarning}`,
+      }
+    } else {
+      boxSaveStatus.value = { type: 'success', msg: list.length ? '框标注已保存' : '已保存，本图框已清空' }
+    }
 
+    // 存在输出警告时保留侧栏警告可见、不自动跳下一张；无警告维持原有的 600ms 自动跳图。
     cancelAdvance()
-    advanceTimer = window.setTimeout(() => {
-      advanceTimer = null
-      if (currentImageName.value !== imageName) return
-      boxSaveStatus.value = null
-      nextImage()
-    }, 600)
+    if (!outputWarning) {
+      advanceTimer = window.setTimeout(() => {
+        advanceTimer = null
+        if (currentImageName.value !== imageName) return
+        boxSaveStatus.value = null
+        nextImage()
+      }, 600)
+    }
     return true
   } catch (error) {
     boxSaveStatus.value = { type: 'error', msg: `保存失败: ${(error as Error).message}` }
@@ -894,7 +971,7 @@ async function exportZip(mode: 'qa' | 'box'): Promise<void> {
   }
   if (activeCheck !== 'ok') return
 
-  window.open(`${API_BASE}/export-zip?mode=${mode}`, '_blank')
+  window.open(`${IMAGE_API_PATH}/export-zip?mode=${mode}`, '_blank')
 }
 
 export function useImageProject() {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import type { ImageProject } from '../../composables/useImageProject'
 
 const props = defineProps<{
@@ -23,6 +24,19 @@ const emit = defineEmits<{
   (event: 'select-image', index: number): void
 }>()
 
+const projectSelect = ref<HTMLSelectElement | null>(null)
+const newProjectInput = ref<HTMLInputElement | null>(null)
+
+/**
+ * 供父视图在新建项目成功后调用，释放名称输入框焦点。
+ * 新建是异步动作且可能失败，失败时保留焦点和输入内容，避免用户重试还要重新点输入框。
+ */
+defineExpose({
+  releaseNewProjectFocus(): void {
+    newProjectInput.value?.blur()
+  },
+})
+
 function handleProjectChange(event: Event): void {
   const select = event.target as HTMLSelectElement
   // 占位项不允许清空当前项目，避免前端状态与后端 active project 脱节。
@@ -31,6 +45,10 @@ function handleProjectChange(event: Event): void {
     return
   }
   emit('update:modelValue', select.value)
+  // 用户对下拉框的选择已结束，立即释放焦点：残留的 SELECT 会吞掉后续 A/D/Space。
+  // 项目切换失败时父视图会通过 modelValue 回滚显示值，不依赖焦点状态。
+  const target = projectSelect.value ?? select
+  target.blur()
 }
 
 function handleNameInput(event: Event): void {
@@ -56,7 +74,7 @@ function isLabeled(name: string): boolean {
 
         <label class="image-field">
           <span class="image-field-label">历史项目</span>
-          <select class="image-select" :value="modelValue" @change="handleProjectChange">
+          <select ref="projectSelect" class="image-select" :value="modelValue" @change="handleProjectChange">
             <option value="">-- 请选择项目 --</option>
             <option v-for="project in projects" :key="project.id" :value="project.id">
               {{ project.name }}
@@ -68,6 +86,7 @@ function isLabeled(name: string): boolean {
 
         <div class="image-new-row">
           <input
+            ref="newProjectInput"
             class="image-input"
             :value="newProjectName"
             placeholder="新项目名称"
@@ -111,7 +130,7 @@ function isLabeled(name: string): boolean {
               标注结果保存位置
             </span>
             <div class="image-path">{{ currentProject.project_dir }}</div>
-            <span class="image-path-hint">问答和框选标注结果自动保存到此文件夹</span>
+            <span class="image-path-hint">框选预览图保存在 images_out/，每张已标注图片的 XML 保存在 output/。</span>
           </div>
 
           <div class="image-project-actions">

@@ -150,6 +150,9 @@ function boxStyle(box: BoxItem, useMinSize = false): Record<string, string> {
     borderColor: color,
     backgroundColor: `${color}20`,
     color,
+    '--caption-right-space': `${layout.offsetX + layout.naturalWidth * layout.scaleX - left}px`,
+    '--caption-width': `${layout.naturalWidth * layout.scaleX}px`,
+    '--caption-offset-y': top >= 22 ? '-100%' : '0%',
   }
 }
 
@@ -371,6 +374,7 @@ onBeforeUnmount(() => {
           class="image-box"
           :style="boxStyle(box)"
         >
+          <span class="image-box-caption">{{ box.label || '未命名' }}</span>
           <span class="image-box-dot tl" />
           <span class="image-box-dot tr" />
           <span class="image-box-dot bl" />
@@ -382,6 +386,7 @@ onBeforeUnmount(() => {
           class="image-box image-box-drawing"
           :style="boxStyle(drawingBox, true)"
         >
+          <span class="image-box-caption">{{ drawingBox.label }}</span>
           <span class="image-box-dot tl" />
           <span class="image-box-dot tr" />
           <span class="image-box-dot bl" />

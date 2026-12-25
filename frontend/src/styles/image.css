@@ -627,6 +627,25 @@
   box-shadow: inset 0 0 0 1px rgba(23, 24, 27, 0.09);
 }
 
+.image-box-caption {
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  width: max-content;
+  max-width: var(--caption-width);
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: #23272e;
+  color: white;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  transform: translate(min(0px, calc(var(--caption-right-space) - 100%)), var(--caption-offset-y));
+}
+
 .image-box-drawing {
   border-style: dashed !important;
   border-color: var(--ip-signal) !important;

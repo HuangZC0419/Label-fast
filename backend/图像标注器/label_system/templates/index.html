@@ -44,6 +44,23 @@
             user-select: none;
             pointer-events: none;
         }
+        .box-caption {
+            position: absolute;
+            top: -2px;
+            left: -2px;
+            width: max-content;
+            max-width: var(--caption-width);
+            overflow: hidden;
+            padding: 2px 5px;
+            border-radius: 3px;
+            background: #23272e;
+            color: white;
+            font-size: 12px;
+            line-height: 16px;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            transform: translate(min(0px, calc(var(--caption-right-space) - 100%)), var(--caption-offset-y));
+        }
         /* Custom scrollbar */
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: transparent; }
@@ -101,7 +118,7 @@
                 <!-- 选择已有项目 -->
                 <div>
                     <div class="text-xs text-gray-500 mb-1 font-medium">历史项目</div>
-                    <select v-model="currentProjectId" @change="onProjectSwitch" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm">
+                    <select v-model="currentProjectId" @change="onProjectSwitch" ref="projectSelectRef" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm">
                         <option value="">-- 请选择项目 --</option>
                         <option v-for="p in projects" :key="p.id" :value="p.id">{{ p.name }}</option>
                     </select>
@@ -116,7 +133,7 @@
 
                 <!-- 新建项目 -->
                 <div class="flex flex-col gap-1.5">
-                    <input v-model="newProjectName" placeholder="输入新项目名称" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm">
+                    <input v-model="newProjectName" ref="newProjectNameRef" placeholder="输入新项目名称" class="w-full border border-gray-300 rounded px-2 py-1.5 text-sm">
                     <button @click="createProject" class="w-full bg-indigo-600 text-white px-2 py-1.5 rounded text-sm hover:bg-indigo-700 font-medium">
                         新建项目
                     </button>
@@ -144,7 +161,7 @@
                         <div class="text-xs text-gray-500 bg-white border border-gray-200 rounded px-2 py-1.5 break-all font-mono">
                             {{ currentProject.project_dir }}
                         </div>
-                        <span class="text-[10px] text-gray-400">问答和框选标注结果自动保存到此文件夹</span>
+                        <span class="text-[10px] text-gray-400">框选预览图保存在 images_out/，每张已标注图片的 XML 保存在 output/。</span>
                     </div>
 
                     <div class="flex gap-2">
@@ -229,7 +246,7 @@
                                      backgroundColor: getLabelColor(b.label) + '20'
                                  }
                              ]">
-                            <!-- Corner points -->
+                            <span class="box-caption">{{ b.label || '未命名' }}</span>
                             <div class="absolute w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: getLabelColor(b.label), top: '-3px', left: '-3px' }"></div>
                             <div class="absolute w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: getLabelColor(b.label), top: '-3px', right: '-3px' }"></div>
                             <div class="absolute w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: getLabelColor(b.label), bottom: '-3px', left: '-3px' }"></div>
@@ -245,7 +262,7 @@
                                      backgroundColor: getLabelColor(currentBox.label) + '20'
                                  }
                              ]">
-                             <!-- Corner points -->
+                            <span class="box-caption">{{ currentBox.label }}</span>
                             <div class="absolute w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: getLabelColor(currentBox.label), top: '-3px', left: '-3px' }"></div>
                             <div class="absolute w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: getLabelColor(currentBox.label), top: '-3px', right: '-3px' }"></div>
                             <div class="absolute w-1.5 h-1.5 rounded-full" :style="{ backgroundColor: getLabelColor(currentBox.label), bottom: '-3px', left: '-3px' }"></div>
@@ -318,7 +335,7 @@
                             style="background: #1E40AF; color: white;">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                             保存并下一张
-                            <span class="text-xs font-normal opacity-70 ml-1">Ctrl+Enter</span>
+                            <span class="text-xs font-normal opacity-70 ml-1">Space</span>
                         </button>
                         <button @click="nextImage" class="btn-transition w-full py-2 rounded-lg text-sm font-medium border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:border-gray-300">
                             跳过 (不保存)
@@ -345,7 +362,7 @@
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>
                             </svg>
-                            <input v-model="labelInput" @keyup.enter="addLabel" placeholder="输入标签名, 按 Enter 添加..." class="flex-1 bg-transparent border-none text-sm px-1 py-1 outline-none text-gray-700 placeholder-gray-400">
+                            <input v-model="labelInput" ref="labelInputRef" @keyup.enter="addLabel" placeholder="输入标签名, 按 Enter 添加..." class="flex-1 bg-transparent border-none text-sm px-1 py-1 outline-none text-gray-700 placeholder-gray-400">
                             <button @click="addLabel" class="btn-transition p-1.5 bg-white text-primary-700 border border-gray-200 rounded-md hover:bg-primary-50 hover:border-primary-300 shadow-sm" title="添加标签">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                             </button>
@@ -458,6 +475,9 @@ createApp({
         const imageRef = ref(null);
         const imageContainerRef = ref(null);
         const drawingBoxRef = ref(null);
+        const projectSelectRef = ref(null);
+        const newProjectNameRef = ref(null);
+        const labelInputRef = ref(null);
         
         const userContent = ref(DEFAULT_USER_PROMPT);
         const assistantContent = ref('');
@@ -613,6 +633,14 @@ createApp({
                             }
                         }
                         boxes.value = newBoxes;
+                        const recoveredLabels = new Set(labelList.value);
+                        for (const list of Object.values(newBoxes)) {
+                            for (const box of list) {
+                                if (typeof box.label === 'string' && box.label.trim()) recoveredLabels.add(box.label);
+                            }
+                        }
+                        labelList.value = [...recoveredLabels];
+                        if (!recoveredLabels.has(currentBoxLabel.value)) currentBoxLabel.value = labelList.value[0] || '';
                         
                         const newQa = {};
                         if (annData.qa) {
@@ -686,6 +714,8 @@ createApp({
                  resetWorkspaceState();
                  await fetch(`./api/projects/switch/${pid}`, { method: 'POST' });
                  await fetchImages(p.last_image || '');
+                 // 切换成功后释放下拉框焦点，避免表单控件截获画布快捷键
+                 projectSelectRef.value?.blur();
              }
         };
 
@@ -721,6 +751,7 @@ createApp({
                     labelList.value = newProject.labels ? [...newProject.labels] : [];
                     currentBoxLabel.value = labelList.value.length > 0 ? labelList.value[0] : '';
                     newProjectName.value = '';
+                    newProjectNameRef.value?.blur();
                     resetWorkspaceState();
                     await fetchImages(newProject.last_image || '');
                 } else {
@@ -931,6 +962,9 @@ createApp({
 
             return {
                 zIndex,
+                '--caption-right-space': (offsetX + imgRect.width - left) + 'px',
+                '--caption-width': imgRect.width + 'px',
+                '--caption-offset-y': top >= 22 ? '-100%' : '0%',
                 left: left + 'px',
                 top: top + 'px',
                 width: (useMinSize ? Math.max(1, width) : width) + 'px',
@@ -1051,6 +1085,8 @@ createApp({
             }
             labelInput.value = '';
             currentBoxLabel.value = name;
+            // 标签添加成功后退出输入框，让 A/D/Space 回到画布快捷键
+            labelInputRef.value?.blur();
         };
 
         const selectLabel = (name) => {
@@ -1123,28 +1159,30 @@ createApp({
 
         // Keyboard shortcuts
         const handleKeydown = (e) => {
-            // Allow Ctrl+Enter from anywhere to save
-            if (e.ctrlKey && e.key === 'Enter') {
-                e.preventDefault(); // Prevent default newline in textarea
-                saveAndNext();
-                return;
-            }
+            // 输入法组合输入期间不触发任何画布快捷键（包括 Space 确认）
+            if (e.isComposing || e.keyCode === 229) return;
+            // Ctrl/Meta/Alt 组合一律不触发保存或切图
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+            const target = e.target;
+            const tagName = target && target.tagName;
+            // 仅文本编辑目标保留原生输入；SELECT 不算文本编辑，不长期拦截 A/D 与 Space
+            const isTyping = tagName === 'INPUT' || tagName === 'TEXTAREA' || !!(target && target.isContentEditable);
 
             if (e.key === 'Escape') {
-                if (boxCreateActive.value || drawing.value) {
+                if (rightMode.value === 'box' && (boxCreateActive.value || drawing.value)) {
                     e.preventDefault();
                     cancelCurrentDrawing(true);
+                } else if (isTyping) {
+                    // 在输入控件内按 Esc 只退出输入，不触发保存
+                    target.blur();
                 }
                 return;
             }
-
-            // For navigation keys, ensure we are not typing in an input/textarea
-            const target = e.target;
-            const isTyping = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
             
             if (!isTyping) {
-                // 空格键：QA模式=保存并下一张，框选模式=保存当前图片框标注
-                if (e.key === ' ') {
+                // 空格键是唯一确认键：QA模式=保存并下一张，框选模式=保存当前图片框标注
+                if (e.code === 'Space' || e.key === ' ') {
                     e.preventDefault();
                     if (rightMode.value === 'qa') {
                         saveAndNext();
@@ -1153,13 +1191,15 @@ createApp({
                     }
                     return;
                 }
-                switch(e.key.toLowerCase()) {
-                    case 'a':
-                        prevImage();
-                        break;
-                    case 'd':
-                        nextImage();
-                        break;
+                // A/D 切图：优先物理键位，兼容 event.key 小写回退（大小写/键盘布局差异）
+                const key = (e.key || '').toLowerCase();
+                if (e.code === 'KeyA' || key === 'a') {
+                    prevImage();
+                    return;
+                }
+                if (e.code === 'KeyD' || key === 'd') {
+                    nextImage();
+                    return;
                 }
                 
                 // Shortcut for labels (1-9, 0)
@@ -1184,9 +1224,10 @@ createApp({
         };
 
         const saveBoxes = async () => {
-            if (!currentImageName.value) return;
-            const list = boxesForCurrentImage.value;
-            if (!list || list.length === 0) {
+            const imageName = currentImageName.value;
+            if (!imageName) return;
+            const list = boxes.value[imageName];
+            if (!list) {
                 boxSaveStatus.value = { type: 'error', msg: '当前图片没有框可以保存' };
                 return;
             }
@@ -1195,14 +1236,17 @@ createApp({
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        image: currentImageName.value,
+                        image: imageName,
                         boxes: list
                     })
                 });
                 if (res.ok) {
-                    labeledSet.value.add(currentImageName.value);
-                    boxSaveStatus.value = { type: 'success', msg: '框标注已保存，自动切换下一张' };
+                    const result = await res.json();
+                    if (result.labeled === false) labeledSet.value.delete(imageName);
+                    else labeledSet.value.add(imageName);
+                    boxSaveStatus.value = { type: 'success', msg: list.length ? '框标注已保存' : '已保存，本图框已清空' };
                     setTimeout(() => {
+                        if (currentImageName.value !== imageName) return;
                         boxSaveStatus.value = null;
                         nextImage();
                     }, 600);
@@ -1238,6 +1282,7 @@ createApp({
             createProject, saveCurrentProject, deleteProject, onProjectSwitch, fetchImages,
             images, currentIndex, imagesError,
             userContent, assistantContent, saveStatus, userContentRef,
+            projectSelectRef, newProjectNameRef, labelInputRef,
             currentImageName, labeledCount, totalImages,
             getImageUrl, isLabeled, selectImage, 
             prevImage, nextImage, insertTag, saveAndNext,

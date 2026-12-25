@@ -2740,7 +2740,6 @@ onUnmounted(() => {
             :capture-shortcuts="captureShortcuts"
             @saved="onWorkspaceSaved"
             @refresh="refreshSelectedFile"
-            @edit-shortcuts="openShortcutDialog"
             @reconvert="reconvertSelectedFile"
           />
           <EmptyState

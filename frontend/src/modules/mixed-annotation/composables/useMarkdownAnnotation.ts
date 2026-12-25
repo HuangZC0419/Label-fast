@@ -16,6 +16,7 @@ import {
   digitFromKeyboardEvent,
   effectiveShortcuts,
   isReservedShortcut,
+  isWorkspaceOverlayActive,
   shortcutIndex,
 } from '../utils/shortcuts'
 
@@ -844,6 +845,7 @@ export function useMarkdownAnnotation(options: UseMarkdownAnnotationOptions) {
     if (event.defaultPrevented) return
     if (options.isActive && !options.isActive()) return
     if (isEditableTarget(event.target) || isInsideDialog(event.target)) return
+    if (isWorkspaceOverlayActive(event.target)) return
     /*
      * 部分中文输入法在正文区域仍会把 isComposing 置位（并没有真正在输入框里打字），
      * 导致数字标签快捷键被整体拦掉。这里只放行「已有待标注选区/待选关系 + 物理数字键」，

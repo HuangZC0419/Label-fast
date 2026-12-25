@@ -4,6 +4,14 @@ import ProjectSidebar from '../components/image/ProjectSidebar.vue'
 import ImageViewer from '../components/image/ImageViewer.vue'
 import BoxPanel from '../components/image/BoxPanel.vue'
 import { useImageProject, type BoxItem } from '../composables/useImageProject'
+import {
+  hasShortcutModifier,
+  isEscapeKey,
+  isImeComposing,
+  isSpaceConfirm,
+  isTextEntryTarget,
+  resolveImageNavigation,
+} from '../utils/imageShortcuts'
 import '../styles/image.css'
 
 const {
@@ -41,6 +49,10 @@ const {
 const drawingEnabled = ref(false)
 const currentLabel = ref('')
 const newProjectName = ref('')
+
+/** 两个子组件各自持有输入框，只在业务动作确认成功后由视图通知其释放焦点。 */
+const sidebarRef = ref<InstanceType<typeof ProjectSidebar> | null>(null)
+const boxPanelRef = ref<InstanceType<typeof BoxPanel> | null>(null)
 
 const hasImage = computed(() => Boolean(currentImageName.value))
 const canExport = computed(() => Boolean(currentProjectId.value))
@@ -91,10 +103,12 @@ async function handleProjectSwitch(id: string): Promise<void> {
 
 async function handleCreateProject(): Promise<void> {
   const created = await createProject(newProjectName.value)
-  if (created) {
-    newProjectName.value = ''
-    drawingEnabled.value = false
-  }
+  if (!created) return
+
+  newProjectName.value = ''
+  drawingEnabled.value = false
+  // 仅在创建成功后释放名称输入框；失败时保留焦点与输入内容，便于修改后重试。
+  sidebarRef.value?.releaseNewProjectFocus()
 }
 
 async function handleSaveProject(): Promise<void> {
@@ -115,9 +129,11 @@ function handleSelectImage(index: number): void {
 }
 
 function handleAddLabel(name: string): void {
-  if (addLabel(name)) {
-    currentLabel.value = name.trim()
-  }
+  if (!addLabel(name)) return
+
+  currentLabel.value = name.trim()
+  // 仅在标签真正加入成功后释放输入框，避免焦点继续把 A/D/Space 吞成文字输入。
+  boxPanelRef.value?.releaseLabelFocus()
 }
 
 function handleSelectLabel(name: string): void {
@@ -157,56 +173,50 @@ function handleExport(): void {
   void exportZip('box')
 }
 
-/** 输入控件内不触发导航/数字快捷键。 */
-function isTypingTarget(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null
-  if (!element) return false
-  const tag = element.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable
-}
-
 function handleKeydown(event: KeyboardEvent): void {
-  // 长按产生的重复按键不重复触发保存，避免连续写入。
+  // 长按产生的重复按键不重复触发保存 / 切图，避免连续写入与跳过多张。
   if (event.repeat) return
+  // 输入法组合期间不拦截任何按键，Space / Escape / 数字全部交给输入法。
+  if (isImeComposing(event)) return
 
-  // Ctrl+Enter 在任何输入位置都直接保存当前图片框标注。
-  if (event.ctrlKey && event.key === 'Enter') {
-    event.preventDefault()
-    void saveBoxes()
-    return
-  }
-
-  if (event.key === 'Escape') {
+  if (isEscapeKey(event)) {
+    // 框选页在绘制中按 Escape 仍取消绘制。
     if (drawingEnabled.value) {
       event.preventDefault()
       drawingEnabled.value = false
     }
+    // 文本输入控件内只退出焦点、不改动已输入文字，随后 A/D/Space 立即可用。
+    if (isTextEntryTarget(event.target) && event.target instanceof HTMLElement) {
+      event.target.blur()
+    }
     return
   }
 
-  if (isTypingTarget(event.target)) return
-  if (event.ctrlKey || event.metaKey || event.altKey) return
+  // 文本输入控件内保留原生输入语义（包括空格与字符 A/D），不劫持。
+  if (isTextEntryTarget(event.target)) return
+  // Ctrl / Meta / Alt 组合留给浏览器，不触发确认或切图；确认键只有 Space。
+  if (hasShortcutModifier(event)) return
 
-  // 空格：保存当前图片框标注。
-  if (event.key === ' ') {
+  // Space 是唯一确认键：保存当前图片框标注。
+  if (isSpaceConfirm(event)) {
     event.preventDefault()
     void saveBoxes()
     return
   }
 
-  const key = event.key.toLowerCase()
-  if (key === 'a') {
+  const navigation = resolveImageNavigation(event)
+  if (navigation === 'prev') {
     event.preventDefault()
     prevImage()
     return
   }
-  if (key === 'd') {
+  if (navigation === 'next') {
     event.preventDefault()
     nextImage()
     return
   }
 
-  // 1-9 / 0 选择标签并自动进入绘制模式。
+  // 1-9 / 0 选择标签并自动进入绘制模式（沿用原有逻辑，数字行与数字键盘均可用）。
   if (/^[0-9]$/.test(event.key)) {
     const targetIndex = event.key === '0' ? 9 : Number(event.key) - 1
     const label = labels.value[targetIndex]
@@ -247,6 +257,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="image-page image-page-box">
     <ProjectSidebar
+      ref="sidebarRef"
       v-model="projectSelection"
       v-model:newProjectName="newProjectName"
       :projects="projects"
@@ -279,6 +290,7 @@ onBeforeUnmount(() => {
       />
 
       <BoxPanel
+        ref="boxPanelRef"
         :labels="labels"
         :current-label="currentLabel"
         :drawing-enabled="drawingEnabled"

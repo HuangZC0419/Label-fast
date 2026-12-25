@@ -239,14 +239,14 @@ export function renderMarkdown(source: string, options: { fileId: string }): str
 }
 
 /**
- * 把 Markdown 中的相对图片路径改写为 `/api/files/{fid}/assets/{path}`。
- * 绝对 URL、data URL、锚点以及已经指向 `/api/` 的地址保持原样。
+ * 相对图片路径通过混合标注网关加载。渲染器和清洗后的 HTML 都会调用这里，
+ * 已经转成网关路径的图片无需再次拼接文件目录。
  */
 export function resolveMarkdownAssetUrl(source: string, fileId: string): string | null {
   const value = source.trim()
   if (!value) return null
 
-  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) {
+  if (value.startsWith(apiUrl('/')) || /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)) {
     return value
   }
   if (value.startsWith('/api/') || value.startsWith('api/')) {
